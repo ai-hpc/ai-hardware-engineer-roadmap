@@ -42,7 +42,7 @@ The Core API changed under everyone's feet: Isaac Sim 5.0 introduced the **Core 
 * Phase 5 — Robotics — [Advanced Robot Operating System](../Advanced%20Robot%20Operating%20System/Lecture-01.md) (ROS 2 nodes, topics, TF) before Lecture 08.
 * Phase 5 — Robotics — [Deep RL for Robot Learning](../Deep%20RL%20for%20Robot%20Learning/README.md), at least Lectures 01, 04-06, before Lectures 09-10. This course is the simulator side of that one.
 
-**What comes after:** use Isaac Lab as the rung-2 simulator in [Deep RL for Robot Learning](../Deep%20RL%20for%20Robot%20Learning/README.md), and the evaluation setup for [VLA Optimization and Action-Parity Harness](../VLA%20Optimization%20and%20Action-Parity%20Harness/README.md).
+**What comes after:** use Isaac Lab as the rung-2 simulator in [Deep RL for Robot Learning](../Deep%20RL%20for%20Robot%20Learning/README.md), and the evaluation setup for [VLA Optimization and Action-Parity Harness](../VLA%20Optimization%20and%20Action-Parity%20Harness/README.md). To use the simulator as ground truth for state estimation, continue with [Kalman Filters from Isaac Sim to Firmware](../Kalman%20Filters%20from%20Isaac%20Sim%20to%20Firmware/README.md).
 
 ---
 

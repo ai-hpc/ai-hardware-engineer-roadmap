@@ -1,0 +1,16 @@
+# Baseline for comparison: robot_localization's ekf_node fed the same wheel and gyro information.
+# ros2 run robot_localization ekf_node --ros-args --params-file robot_localization_ekf.yaml -p use_sim_time:=true
+# Config vectors: [x, y, z, roll, pitch, yaw, vx, vy, vz, vroll, vpitch, vyaw, ax, ay, az]
+ekf_filter_node:
+  ros__parameters:
+    frequency: 50.0
+    two_d_mode: true
+    publish_tf: false
+    odom_frame: odom
+    base_link_frame: base_link
+    world_frame: odom
+    odom0: wheel_odom
+    odom0_config: [false, false, false, false, false, false, true, false, false, false, false, true, false, false, false]
+    imu0: imu
+    imu0_config: [false, false, false, false, false, false, false, false, false, false, false, true, false, false, false]
+    imu0_remove_gravitational_acceleration: true

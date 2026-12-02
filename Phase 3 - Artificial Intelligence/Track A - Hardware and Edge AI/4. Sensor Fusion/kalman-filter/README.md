@@ -47,6 +47,8 @@ The general example accepts `x0` with shape `(n,1)` and observations `(m,)` or `
 
 Reviewed with NumPy 2.3.5 for the numerical suite; all three plots also executed headlessly with system NumPy 1.26.4 / Matplotlib 3.6.3 into a temporary directory. [Recorded checks and source hashes](series-validation.json). Matrix gain uses a [linear solve](https://numpy.org/doc/stable/reference/generated/numpy.linalg.solve.html), and correction uses Joseph form. See [lesson 20](20-numerical-implementation.md) for the limits of numerical repairs.
 
+**Next level:** the special course [Kalman Filters from Isaac Sim to Firmware](../../../../Phase%205%20-%20Advanced%20Topics%20and%20Specialization/Track%20D%20-%20Robotics/Kalman%20Filters%20from%20Isaac%20Sim%20to%20Firmware/README.md) takes these filters to a robot: sensor models with Allan deviation, Isaac Sim ground truth, an EKF and an error-state attitude filter with consistency tests, late measurements, and one C core shipped as ESP32 firmware and a Jetson real-time process.
+
 ## External
 
 - [Kalman Filter (Wikipedia)](https://en.wikipedia.org/wiki/Kalman_filter)

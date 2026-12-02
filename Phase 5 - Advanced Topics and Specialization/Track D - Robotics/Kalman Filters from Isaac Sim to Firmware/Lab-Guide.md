@@ -1,0 +1,65 @@
+# Kalman filter firmware laboratory guide
+
+[Course overview](README.md) · [Capstone](Lecture-12.md) · [Sources](Sources.md)
+
+The labs implement every filter twice: a float64 Python reference that pins down the mathematics, and one portable float32 C core that runs on the ESP32, on a Jetson and in the host tests. Python modules use only the standard library, and the C code needs only a C11 compiler. They download nothing, open no hardware unless you ask, and run in this roadmap's CI on every change. Isaac Sim, ESP-IDF and ROS 2 code is provided and labeled **upstream documented, not executed here** until you run it.
+
+## What is implemented and tested here
+
+| File | Implemented behavior | What it does not establish |
+|---|---|---|
+| [kfmath.py](labs/kfmath.py), [quat.py](labs/quat.py) | Small dense matrices, Cholesky, SPD inverse, angle wrap; Hamilton quaternions (wxyz), exp/log maps, local attitude error | Performance; numerical behavior of other libraries |
+| [consistency.py](labs/consistency.py) | NEES, NIS, chi-square CDF and quantiles (standard library), averaged bands, gates, `NisMonitor`, the strict constant-velocity Monte Carlo | Whiteness tests (an exercise in Lecture 07) |
+| [sensor_models.py](labs/sensor_models.py) | Density ↔ per-sample conversions, bias random walk, overlapping Allan deviation, encoder quantization | Temperature effects, scale and misalignment errors |
+| [sim_log.py](labs/sim_log.py) | The `kf-sim-log/1` schema and manifest, validator (gravity sign, gyro axis, wheel radius, clock, quaternion, fix time), seeded `synthetic_drive` and `synthetic_tilt`, `add_noise` for clean recordings | That a real or Isaac recording is free of effects the validator does not check |
+| [kf_linear.py](labs/kf_linear.py) | Joseph-form gated linear KF, the tilt filter with trapezoidal or end-point integration, the complementary filter | — |
+| [ekf_planar.py](labs/ekf_planar.py) | Planar EKF (6 states), Jacobian, wheel odometry, event stream from logs, `ReplayEKF` for late measurements, model-matched simulation, `drive_nees` | Slip modeling beyond gating; accelerometer-aided speed |
+| [eskf_attitude.py](labs/eskf_attitude.py) | Attitude ESKF (6-state error), trapezoidal integration, accelerometer update with magnitude and NIS gates, reset Jacobian, world-axis variance | Magnetometer or other heading aiding (exercise) |
+| [hil_protocol.py](labs/hil_protocol.py), [hil_host.py](labs/hil_host.py) | `$KF` frames with XOR checksum and sequence numbers, stdlib serial port, log-to-frames, host runner with round-trip timing and reference comparison | Behavior of a real UART or USB adapter |
+| [firmware/kf_core/](labs/firmware/kf_core/kf_core.h) | C11 planar EKF and attitude ESKF (`kf_real` = float, or double with `-DKF_USE_DOUBLE`), frame codec | Execution time on the ESP32 or Jetson |
+| [firmware/host/](labs/firmware/host/kf_host.c) | Command harness for parity tests; `kf_rt_linux.c` fixed-period loop with `clock_nanosleep`, best-effort `SCHED_FIFO` and `mlockall` | Real-time behavior of the machine running CI |
+| [test_filters.py](labs/test_filters.py), [test_firmware_core.py](labs/test_firmware_core.py), [test_hil_protocol.py](labs/test_hil_protocol.py) | 41 tests: known answers, finite-difference Jacobians, consistency bands, negative cases, C parity in two precisions, protocol corruption, a full host run over a pseudo-terminal | Hardware timing, sensor behavior |
+
+**Not executed here:** [isaac_record.py](labs/isaac_record.py) (Isaac Sim 6.x recorder), [firmware/esp32_kf/](labs/firmware/esp32_kf/main/app_main.c) (ESP-IDF 6.x project), [firmware/jetson_ros2/](labs/firmware/jetson_ros2/src/kf_node.cpp) (ROS 2 Jazzy package and `robot_localization` config).
+
+**Local validation:** on December 2, 2026 the 41 tests passed with Python 3.12.3 and GCC 13.3 on Ubuntu (Linux 6.8, x86-64), in about 30 CPU-seconds. The C-compiling and pseudo-terminal tests skip on a machine without `cc` or without Linux pseudo-terminals.
+
+## Run from the repository root
+
+These commands are **tested here**.
+
+```bash
+KF_COURSE='Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filters from Isaac Sim to Firmware'
+python3 -m unittest discover -s "$KF_COURSE/labs" -p 'test_*.py' -v
+```
+
+To use a module interactively:
+
+```bash
+cd "$KF_COURSE/labs"
+python3 -c "from sim_log import synthetic_drive, validate; print(validate(synthetic_drive(seed=7)))"
+```
+
+## How the labs map to lectures
+
+| Lecture | Lab module | Worked example → guided variation → transfer |
+|---|---|---|
+| [02](Lecture-02.md) | `sensor_models` | Recover \( N \) from an Allan deviation; change the record length; fill a model card from your IMU |
+| [03](Lecture-03.md) | `sim_log`, `isaac_record` | Validate synthetic logs; break conventions on purpose; record and validate in Isaac Sim |
+| [04](Lecture-04.md) | `kf_linear` | Reproduce the integration-rule table; change motion and rate; decide your IMU's rule from NIS |
+| [05](Lecture-05.md) | `ekf_planar` | Slip case; gyro-as-input structure; accelerometer-aided speed |
+| [06](Lecture-06.md) | `eskf_attitude` | Observability table; reset and gate ablations; magnetometer update |
+| [07](Lecture-07.md) | `consistency`, `drive_nees` | Strict Monte Carlo table; `sigma_a` sweep; real-log NIS and whiteness |
+| [08](Lecture-08.md) | `ReplayEKF` | Late-fix table; delay and calibration sweep; snapshot-on-fix replay |
+| [09](Lecture-09.md) | `firmware/kf_core`, `test_firmware_core` | Both builds; deliberate bugs; sparse predict with parity |
+| [10](Lecture-10.md) | `firmware/esp32_kf`, `hil_host` | SENSOR-mode table; timer vs delay; HIL replay against the reference |
+| [11](Lecture-11.md) | `firmware/host/kf_rt_linux.c`, `firmware/jetson_ros2` | Latency table; stale-message experiment; `robot_localization` comparison |
+| [12](Lecture-12.md) | all, `NisMonitor` | Release record with fault injection and a monitor of demonstrated power |
+
+## Rules for extending the labs
+
+* Keep Python modules standard-library only and C sources C11 without allocation, so they run in CI and on the microcontroller.
+* Every new check needs a negative case that shows it catches the failure it is meant to catch.
+* Every statistical test uses fixed seeds and asserts a property with margin (a fraction inside a band, a mean within a range), never a single lucky value.
+* Parity fixtures must keep every accept/reject decision clear of its threshold; assert that in the fixture.
+* Do not assert timing thresholds in CI: shared runners are not real-time. Measure on the target and record the conditions.

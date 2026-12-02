@@ -1,0 +1,363 @@
+"""Tests for the Python reference filters, sensor models and the log contract (standard library only)."""
+import math
+import random
+import tempfile
+import unittest
+from dataclasses import replace
+from pathlib import Path
+
+from consistency import (ConstantVelocity1D, NisMonitor, averaged_band, chi2_ppf, fraction_inside, nees,
+                         run_cv_monte_carlo)
+from ekf_planar import (Event, PlanarEKF, PlanarParams, ReplayEKF, apply, drive_nees, events_from_log,
+                        jacobian, process, simulate_model, wheel_odometry, wheel_sigmas)
+from eskf_attitude import AttitudeESKF, AttitudeParams
+from kf_linear import ComplementaryFilter, KalmanFilter, TiltKF, TiltParams, joseph_update, simple_update
+from kfmath import cholesky, eye, inv_spd, is_positive_definite, matmul, max_asymmetry, wrap_angle
+from quat import local_error, q_from_rotvec, q_mul, q_to_rotmat, skew
+from sensor_models import (AxisNoise, allan_deviation, encoder_speeds, log_spaced_clusters, simulate_axis,
+                           white_noise_density_from_adev)
+from sim_log import (NoiseSpec, SimLog, add_noise, read_log, synthetic_drive, synthetic_tilt, validate,
+                     write_log)
+
+
+class MathAndStatistics(unittest.TestCase):
+    def test_chi_square_quantiles_match_tables(self):
+        for p, dof, expected in [(0.95, 1, 3.8415), (0.95, 2, 5.9915), (0.99, 2, 9.2103), (0.95, 3, 7.8147),
+                                 (0.99, 1, 6.6349), (0.975, 10, 20.4832), (0.025, 10, 3.2470)]:
+            self.assertAlmostEqual(chi2_ppf(p, dof), expected, places=3)
+
+    def test_spd_inverse_and_rejection_of_indefinite(self):
+        a = [[4.0, 1.0, 0.5], [1.0, 3.0, 0.2], [0.5, 0.2, 2.0]]
+        product = matmul(a, inv_spd(a))
+        for i in range(3):
+            for j in range(3):
+                self.assertAlmostEqual(product[i][j], 1.0 if i == j else 0.0, places=12)
+        with self.assertRaises(ValueError):
+            cholesky([[1.0, 2.0], [2.0, 1.0]])
+
+    def test_wrap_angle_range(self):
+        for angle in (-7.0, -math.pi, 0.0, math.pi, 3 * math.pi, 100.0):
+            w = wrap_angle(angle)
+            self.assertTrue(-math.pi < w <= math.pi)
+            self.assertAlmostEqual(math.cos(w), math.cos(angle), places=12)
+
+
+class LinearFilter(unittest.TestCase):
+    def test_consistent_with_true_noise_and_flags_mistuning(self):
+        model, runs = ConstantVelocity1D(), 30
+        band = averaged_band(2, runs)
+        nees_ok, nis_ok = run_cv_monte_carlo(model, runs, 150, seed=3)
+        self.assertGreater(fraction_inside(nees_ok, band), 0.9)
+        self.assertAlmostEqual(sum(nees_ok) / len(nees_ok), 2.0, delta=0.3)
+        self.assertAlmostEqual(sum(nis_ok) / len(nis_ok), 1.0, delta=0.15)
+        overconfident, _ = run_cv_monte_carlo(model, runs, 150, seed=3, q_scale=0.01)
+        self.assertGreater(sum(overconfident) / len(overconfident), band[1] * 3)
+        underconfident, _ = run_cv_monte_carlo(model, runs, 150, seed=3, q_scale=100.0)
+        self.assertLess(fraction_inside(underconfident, band), 0.5)
+
+    def test_nis_monitor_is_quiet_when_consistent_and_flags_overconfidence(self):
+        model = ConstantVelocity1D()
+        for q_scale, expected in ((1.0, "ok"), (0.01, "high"), (100.0, "low")):
+            rng, kf = random.Random(9), KalmanFilter([0.0, 0.0], [[1.0, 0.0], [0.0, 1.0]])
+            monitor, truth, counts = NisMonitor(1, window=100), [0.0, 0.0], {}
+            q_true, q_filter = model.q_matrix(), model.q_matrix(model.q * q_scale)
+            low = cholesky(q_true)                                          # truth follows the filter's true model
+            for _ in range(3000):
+                w = [rng.gauss(0.0, 1.0), rng.gauss(0.0, 1.0)]
+                truth = [truth[0] + model.dt * truth[1] + low[0][0] * w[0],
+                         truth[1] + low[1][0] * w[0] + low[1][1] * w[1]]
+                kf.predict(model.f(), q_filter)
+                result = kf.update([truth[0] + rng.gauss(0.0, math.sqrt(model.r))], [[1.0, 0.0]], [[model.r]])
+                status = monitor.add(result.nis)
+                counts[status] = counts.get(status, 0) + 1
+            if expected == "low":
+                # Weak power: R dominates S, so an inflated Q barely moves NIS (measured: about 14 %
+                # of windows flagged). Overconfidence, the dangerous direction, is flagged reliably.
+                self.assertGreater(counts.get("low", 0), 0.05 * (3000 - 99), counts)
+                self.assertEqual(counts.get("high", 0), 0, counts)
+            else:
+                self.assertGreater(counts.get(expected, 0), 0.8 * (3000 - 99), (q_scale, counts, q_true))
+
+    def test_joseph_equals_simple_form_only_for_optimal_gain(self):
+        p = [[2.0, 0.3], [0.3, 1.0]]
+        h, r = [[1.0, 0.0]], [[0.5]]
+        kf = KalmanFilter([0.0, 0.0], p)
+        _, s = kf.innovation([0.0], h, r)
+        k_opt = matmul(matmul(p, [[1.0], [0.0]]), inv_spd(s))
+        joseph, simple = joseph_update(p, k_opt, h, r), simple_update(p, k_opt, h)
+        for i in range(2):
+            for j in range(2):
+                self.assertAlmostEqual(joseph[i][j], simple[i][j], places=12)
+        k_bad = [[0.9], [0.4]]                     # a deliberately wrong gain
+        joseph_bad, simple_bad = joseph_update(p, k_bad, h, r), simple_update(p, k_bad, h)
+        self.assertTrue(is_positive_definite(joseph_bad))
+        self.assertEqual(max_asymmetry(joseph_bad), 0.0)
+        self.assertGreater(max_asymmetry(simple_bad), 1e-3)
+
+    def test_rejected_measurements_leave_state_untouched(self):
+        kf = KalmanFilter([1.0, 2.0], [[1.0, 0.0], [0.0, 1.0]])
+        before = (list(kf.x), [list(r) for r in kf.P])
+        self.assertEqual(kf.update([math.nan], [[1.0, 0.0]], [[0.1]]).reason, "non_finite")
+        self.assertEqual(kf.update([100.0], [[1.0, 0.0]], [[0.1]], gate=chi2_ppf(0.999, 1)).reason, "gated")
+        self.assertEqual((kf.x, kf.P), before)
+
+    @staticmethod
+    def tilt_run(params):
+        log = synthetic_tilt(amplitudes=(0.0, 0.6, 0.0))
+        kf, total, count, sq = TiltKF(params), 0.0, 0, 0.0
+        for i, row in enumerate(log.rows):
+            pitch = math.asin(2 * (row["gt_qw"] * row["gt_qy"] - row["gt_qz"] * row["gt_qx"]))
+            kf.step(row["gyro_y"], row["acc_x"], row["acc_z"])
+            if i > 400:
+                total += nees([pitch - kf.angle, log.truth_bias[i][1] - kf.bias], kf.kf.P)
+                sq += (pitch - kf.angle) ** 2
+                count += 1
+        return total / count, math.sqrt(sq / count)
+
+    def test_integration_rule_is_model_error_not_tuning(self):
+        consistent, rmse_trapezoid = self.tilt_run(TiltParams())
+        overconfident, rmse_endpoint = self.tilt_run(replace(TiltParams(), trapezoid=False))
+        self.assertTrue(1.0 < consistent < 2.5, consistent)          # 2 states: expect about 2
+        self.assertGreater(overconfident, 10.0)                       # datasheet Q + end-point rule
+        self.assertLess(rmse_trapezoid, rmse_endpoint / 3)
+
+    def test_tilt_filter_beats_complementary_and_finds_bias(self):
+        log = synthetic_tilt(amplitudes=(0.0, 0.6, 0.0))
+        params = TiltParams()
+        kf, cf = TiltKF(params), ComplementaryFilter(1.0, params.dt)
+        err_kf = err_cf = 0.0
+        for i, row in enumerate(log.rows):
+            pitch = math.asin(2 * (row["gt_qw"] * row["gt_qy"] - row["gt_qz"] * row["gt_qx"]))
+            kf.step(row["gyro_y"], row["acc_x"], row["acc_z"])
+            cf.step(row["gyro_y"], row["acc_x"], row["acc_z"])
+            if i > 400:
+                err_kf += (kf.angle - pitch) ** 2
+                err_cf += (cf.angle - pitch) ** 2
+        self.assertLess(err_kf, err_cf / 4.0)
+        self.assertAlmostEqual(kf.bias, log.truth_bias[-1][1], delta=5e-4)
+
+
+class SensorModels(unittest.TestCase):
+    def test_allan_deviation_recovers_white_noise_density(self):
+        dt, density = 0.01, 0.002
+        rates, _ = simulate_axis([0.0] * 40000, dt, AxisNoise(density, 0.0), random.Random(5))
+        adev = allan_deviation(rates, dt, log_spaced_clusters(len(rates), 12))
+        self.assertAlmostEqual(white_noise_density_from_adev(adev, tau=1.0), density, delta=0.15 * density)
+        slopes = [math.log(adev[i + 1][1] / adev[i][1]) / math.log(adev[i + 1][0] / adev[i][0]) for i in range(4)]
+        self.assertTrue(all(-0.65 < s < -0.35 for s in slopes))
+
+    def test_encoder_speed_errors_telescope(self):
+        dt, radius, ticks = 0.01, 0.033, 360
+        angles = [0.37 * (i * dt) ** 2 + 2.0 * i * dt for i in range(500)]
+        speeds = encoder_speeds(angles, ticks, radius, dt)
+        travelled = sum(s * dt for s in speeds)
+        self.assertLessEqual(abs(travelled - radius * (angles[-1] - angles[0])), 2 * math.pi * radius / ticks + 1e-12)
+
+    def test_wheel_odometry_and_its_noise(self):
+        v, w = wheel_odometry(10.0, 12.0, 0.033, 0.16)
+        self.assertAlmostEqual(v, 0.363)
+        self.assertAlmostEqual(w, 0.4125)
+        sv, sw = wheel_sigmas(0.05, 0.033, 0.16)
+        self.assertAlmostEqual(sv, 0.033 * 0.05 / math.sqrt(2))
+        self.assertAlmostEqual(sw, 0.033 * 0.05 * math.sqrt(2) / 0.16)
+
+
+class LogContract(unittest.TestCase):
+    def setUp(self):
+        self.log = synthetic_drive(seed=7)
+
+    def mutated(self, column=None, fn=None, manifest=None):
+        rows = [dict(r) for r in self.log.rows]
+        if column:
+            for r in rows:
+                r[column] = fn(r[column])
+        new_manifest = dict(self.log.manifest, **(manifest or {}))
+        return SimLog(rows, new_manifest)
+
+    def codes(self, log):
+        return {f.code for f in validate(log)}
+
+    def test_clean_logs_pass_and_round_trip(self):
+        self.assertEqual(validate(self.log), [])
+        self.assertEqual(validate(synthetic_tilt()), [])
+        with tempfile.TemporaryDirectory() as d:
+            write_log(self.log, Path(d) / "a.csv", Path(d) / "a.json")
+            back = read_log(Path(d) / "a.csv", Path(d) / "a.json")
+        self.assertEqual(validate(back), [])
+        self.assertEqual(back.rows[100], self.log.rows[100])
+
+    def test_convention_errors_are_caught(self):
+        self.assertIn("gravity_sign", self.codes(self.mutated("acc_z", lambda v: -v)))
+        self.assertIn("gyro_yaw_mismatch", self.codes(self.mutated("gyro_z", lambda v: -v)))
+        swapped = [dict(r, gyro_z=r["gyro_x"]) for r in self.log.rows]
+        self.assertIn("gyro_yaw_mismatch", self.codes(SimLog(swapped, self.log.manifest)))
+        robot = dict(self.log.manifest["robot"], wheel_radius=0.066)
+        self.assertIn("wheel_speed_mismatch", self.codes(self.mutated(manifest={"robot": robot})))
+        self.assertIn("quaternion_norm", self.codes(self.mutated("gt_qw", lambda v: v * 1.01)))
+
+    def test_clock_and_value_errors_are_caught(self):
+        rows = [dict(r) for r in self.log.rows]
+        rows[50]["t"] = rows[49]["t"]
+        self.assertIn("time_not_increasing", self.codes(SimLog(rows, self.log.manifest)))
+        rows = [dict(r) for r in self.log.rows]
+        rows[10]["gyro_x"] = math.nan
+        self.assertIn("non_finite", self.codes(SimLog(rows, self.log.manifest)))
+        rows = [dict(r) for r in self.log.rows]
+        fix_row = next(r for r in rows if r["fix_valid"])
+        fix_row["fix_t"] = fix_row["t"] + 0.5
+        self.assertIn("fix_time", self.codes(SimLog(rows, self.log.manifest)))
+        manifest = dict(self.log.manifest)
+        del manifest["accel_convention"]
+        self.assertIn("manifest_missing", self.codes(SimLog(self.log.rows, manifest)))
+
+    def test_add_noise_to_clean_recording(self):
+        clean = synthetic_drive(seed=1, noise=NoiseSpec(0.0, 0.0, (0.0, 0.0, 0.0), 0.0, 0.0, 0.0), fix_rate=1e-9)
+        clean.manifest["noise"] = {"applied_by": "none"}
+        noisy = add_noise(clean, NoiseSpec(), seed=4, fix_rate=2.0, fix_delay=0.2)
+        self.assertEqual(validate(noisy), [])
+        self.assertGreater(sum(r["fix_valid"] for r in noisy.rows), 30)
+        with self.assertRaises(ValueError):
+            add_noise(noisy, NoiseSpec(), seed=5)
+
+
+class PlanarEKFTests(unittest.TestCase):
+    def test_jacobian_matches_finite_differences(self):
+        x, dt, eps = [0.3, -0.2, 0.7, 0.8, 0.25, 0.01], 0.02, 1e-6
+        f = jacobian(x, dt)
+        for j in range(6):
+            plus, minus = list(x), list(x)
+            plus[j] += eps
+            minus[j] -= eps
+            column = [(a - b) / (2 * eps) for a, b in zip(process(plus, dt), process(minus, dt))]
+            for i in range(6):
+                self.assertAlmostEqual(f[i][j], column[i], places=6)
+
+    def test_consistent_on_its_own_model(self):
+        dt, runs, steps = 0.02, 12, 200
+        params, x0 = PlanarParams(imu_dt=dt), [0.0, 0.0, 0.0, 0.4, 0.0, 0.0]
+        avg = [0.0] * steps
+        for run in range(runs):
+            ekf = PlanarEKF(params, x0=x0)
+            for k, (truth, meas) in enumerate(simulate_model(params, steps, dt, random.Random(100 + run), x0=x0, fix_every=25)):
+                ekf.predict(dt)
+                for kind, values in meas:
+                    apply(ekf, Event(0.0, kind, values))
+                err = [t - e for t, e in zip(truth, ekf.x)]
+                err[2] = wrap_angle(err[2])
+                avg[k] += nees(err, ekf.P) / runs
+        self.assertGreater(fraction_inside(avg, averaged_band(6, runs)), 0.9)
+
+    def test_never_overconfident_on_unmodelled_motion(self):
+        values = drive_nees([20, 21, 22])
+        self.assertLess(max(values), averaged_band(3, 3)[1])
+
+    def test_slip_is_gated_and_bias_is_found(self):
+        log = synthetic_drive(seed=7, slip=(9.0, 10.0, 0.4))
+        robot = log.manifest["robot"]
+        ekf, gated = PlanarEKF(PlanarParams()), []
+        for event in events_from_log(log.rows, robot["wheel_radius"], robot["track_width"]):
+            result = apply(ekf, event)
+            if result is not None and not result.accepted:
+                gated.append((event.kind, event.t))
+        self.assertTrue(gated and all(kind == "wheels" and 9.0 <= t < 10.0 for kind, t in gated))
+        self.assertGreater(len(gated), 40)
+        self.assertAlmostEqual(ekf.x[5], log.truth_bias[-1][2], delta=1.5e-3)
+        final = log.rows[-1]
+        self.assertLess(math.hypot(ekf.x[0] - final["gt_x"], ekf.x[1] - final["gt_y"]), 0.1)
+
+    def test_delayed_fix_replay_equals_on_time_processing(self):
+        late = synthetic_drive(seed=3, fix_rate=2.0, fix_delay=0.3)
+        robot = late.manifest["robot"]
+        arrival_order = events_from_log(late.rows, robot["wheel_radius"], robot["track_width"])
+        a = ReplayEKF(PlanarEKF(PlanarParams()))
+        for event in sorted(arrival_order, key=lambda e: e.t):   # stable sort = on-time order
+            a.process(event)
+        self.assertEqual(a.replays, 0)
+        b = ReplayEKF(PlanarEKF(PlanarParams()))
+        for event in arrival_order:
+            b.process(event)
+        self.assertGreater(b.replays, 10)
+        self.assertEqual(a.ekf.x, b.ekf.x)        # identical floats, not just close
+        self.assertEqual(a.ekf.P, b.ekf.P)
+        self.assertEqual(b.process(Event(b.history[-1][0].t - 5.0, "fix", (0.0, 0.0))).reason, "too_old")
+
+
+class AttitudeESKFTests(unittest.TestCase):
+    def test_measurement_jacobian_matches_finite_differences(self):
+        f = AttitudeESKF(AttitudeParams(), q0=q_from_rotvec((0.3, -0.5, 0.2)))
+        h0 = f.predicted_specific_force()
+        analytic = skew(h0)
+        eps = 1e-6
+        for j in range(3):
+            d = [0.0, 0.0, 0.0]
+            d[j] = eps
+            q_plus = q_mul(f.q, q_from_rotvec(d))
+            r = q_to_rotmat(q_plus)
+            h_plus = [r[2][i] * 9.81 for i in range(3)]
+            for i in range(3):
+                self.assertAlmostEqual((h_plus[i] - h0[i]) / eps, analytic[i][j], places=4)
+
+    def test_tracks_roll_pitch_learns_bias_and_rejects_shake(self):
+        log = synthetic_tilt(shake=(12.0, 13.0, 3.0))
+        f, prev, worst = AttitudeESKF(AttitudeParams()), None, 0.0
+        inside = {"n": 0, "rejected": 0}
+        outside = {"n": 0, "rejected": 0}
+        for i, row in enumerate(log.rows):
+            if prev is not None:
+                f.predict((row["gyro_x"], row["gyro_y"], row["gyro_z"]), row["t"] - prev)
+            prev = row["t"]
+            result = f.update_accel((row["acc_x"], row["acc_y"], row["acc_z"]))
+            bucket = inside if 12.0 <= row["t"] < 13.0 + 1e-9 else outside
+            bucket["n"] += 1
+            bucket["rejected"] += not result.accepted
+            truth = (row["gt_qw"], row["gt_qx"], row["gt_qy"], row["gt_qz"])
+            e, r = local_error(f.q, truth), q_to_rotmat(truth)
+            world = [sum(r[a][b] * e[b] for b in range(3)) for a in range(3)]
+            if i > 600:
+                worst = max(worst, math.hypot(world[0], world[1]))
+        self.assertLess(worst, 0.01)                       # roll/pitch within 0.6 degrees
+        self.assertGreater(inside["rejected"], 0.9 * inside["n"])
+        # A 99.9 % gate rejects about 0.1 % of good measurements by design; allow up to 0.5 %.
+        self.assertLess(outside["rejected"], 0.005 * outside["n"])
+        for i in range(3):
+            self.assertAlmostEqual(f.b[i], log.truth_bias[-1][i], delta=1e-3)
+
+    def test_trapezoidal_integration_makes_the_eskf_consistent(self):
+        log = synthetic_tilt()
+        means = {}
+        for trapezoid in (True, False):
+            f, prev, total, count = AttitudeESKF(replace(AttitudeParams(), trapezoid=trapezoid)), None, 0.0, 0
+            for i, row in enumerate(log.rows):
+                if prev is not None:
+                    f.predict((row["gyro_x"], row["gyro_y"], row["gyro_z"]), row["t"] - prev)
+                prev = row["t"]
+                f.update_accel((row["acc_x"], row["acc_y"], row["acc_z"]))
+                if i > 600:
+                    err = local_error(f.q, (row["gt_qw"], row["gt_qx"], row["gt_qy"], row["gt_qz"]))
+                    total += nees(list(err), [r[:3] for r in f.P[:3]])
+                    count += 1
+            means[trapezoid] = total / count
+        self.assertTrue(0.7 < means[True] < 3.0, means)              # 3 states: expect about 3 or less
+        self.assertGreater(means[False], 10.0)
+
+    def test_yaw_is_unobservable_from_gravity(self):
+        log = synthetic_tilt(amplitudes=(0.0, 0.0, 0.0), duration=20.0)
+        f, prev = AttitudeESKF(AttitudeParams()), None
+        start = f.world_axis_variance(2)
+        for row in log.rows:
+            if prev is not None:
+                f.predict((row["gyro_x"], row["gyro_y"], row["gyro_z"]), row["t"] - prev)
+            prev = row["t"]
+            f.update_accel((row["acc_x"], row["acc_y"], row["acc_z"]))
+        self.assertGreater(f.world_axis_variance(2), 20 * start)
+        self.assertLess(f.world_axis_variance(0), start / 10)
+
+    def test_non_finite_accelerometer_is_rejected_without_change(self):
+        f = AttitudeESKF(AttitudeParams())
+        before = (f.q, list(f.b), [list(r) for r in f.P])
+        self.assertEqual(f.update_accel((math.nan, 0.0, 9.81)).reason, "non_finite")
+        self.assertEqual((f.q, f.b, f.P), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

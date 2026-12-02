@@ -30,6 +30,8 @@ Begin with two sensors and one coordinate transform. Add modalities only after y
 | 4 | [BEVFusion](BEVFusion/Guide.md) | Camera/LiDAR feature alignment | Same-split modality ablations and measured runtime memory |
 | 5 | ROS 2 integration | Timestamped observation publisher | Replay, stale-message rejection, and frame-consistent outputs |
 
+**Deeper estimation track:** after step 1, [Kalman Filters from Isaac Sim to Firmware](../../../Phase%205%20-%20Advanced%20Topics%20and%20Specialization/Track%20D%20-%20Robotics/Kalman%20Filters%20from%20Isaac%20Sim%20to%20Firmware/README.md) builds robot estimators against simulator ground truth and ships them as microcontroller and Jetson firmware.
+
 **Entry knowledge:** vectors, covariance, coordinate transforms, and basic Python. Learn linear filtering before EKF/UKF; a UKF is not universally more accurate than an EKF. Each approximates nonlinear uncertainty differently, so compare on the same known trajectory.
 
 ## Worked error budget

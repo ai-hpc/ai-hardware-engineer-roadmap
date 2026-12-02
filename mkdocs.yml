@@ -991,6 +991,25 @@ nav:
           - "12: Evaluating What Human Data Bought": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Egocentric Data and VLA Fine-Tuning/Lecture-12.md
           - "13: Capstone: Egocentric-Augmented Fine-Tune": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Egocentric Data and VLA Fine-Tuning/Lecture-13.md
         - Source Register: Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Egocentric Data and VLA Fine-Tuning/Sources.md
+      - "Special Course: Kalman Filters from Isaac Sim to Firmware":
+        - Overview: Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filters from Isaac Sim to Firmware/README.md
+        - Laboratory Guide: Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filters from Isaac Sim to Firmware/Lab-Guide.md
+        - "Part A — Model and Simulate":
+          - "01: The Estimation Contract": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filters from Isaac Sim to Firmware/Lecture-01.md
+          - "02: Sensor Models You Can Defend": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filters from Isaac Sim to Firmware/Lecture-02.md
+          - "03: Isaac Sim as the Ground-Truth Generator": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filters from Isaac Sim to Firmware/Lecture-03.md
+        - "Part B — Filters That Tell the Truth":
+          - "04: The Linear Kalman Filter Done Right": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filters from Isaac Sim to Firmware/Lecture-04.md
+          - "05: An EKF for a Differential-Drive Robot": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filters from Isaac Sim to Firmware/Lecture-05.md
+          - "06: Attitude in 3D: the Error-State Filter": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filters from Isaac Sim to Firmware/Lecture-06.md
+          - "07: Is the Filter Telling the Truth?": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filters from Isaac Sim to Firmware/Lecture-07.md
+          - "08: Time: Delayed and Out-of-Order Data": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filters from Isaac Sim to Firmware/Lecture-08.md
+        - "Part C — Firmware":
+          - "09: From Python to Portable C": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filters from Isaac Sim to Firmware/Lecture-09.md
+          - "10: ESP32 Firmware and Hardware-in-the-Loop": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filters from Isaac Sim to Firmware/Lecture-10.md
+          - "11: Jetson Orin Nano 8GB: Real-Time Linux and ROS 2": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filters from Isaac Sim to Firmware/Lecture-11.md
+          - "12: Capstone: an Estimator You Can Ship": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filters from Isaac Sim to Firmware/Lecture-12.md
+        - Source Register: Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filters from Isaac Sim to Firmware/Sources.md
       - "Special Course: VLA Optimization & Action-Parity Harness":
         - Overview: Phase 5 - Advanced Topics and Specialization/Track D - Robotics/VLA Optimization and Action-Parity Harness/README.md
         - CPU Action-Parity Lab: Phase 5 - Advanced Topics and Specialization/Track D - Robotics/VLA Optimization and Action-Parity Harness/CPU-Action-Parity-Lab.md
@@ -1089,6 +1108,25 @@ nav:
         - "10: Kernel Roofline & Serving Decisions": Phase 5 - Advanced Topics and Specialization/Track G - ML Systems Engineering/GLM-5.3-Flash Architecture Mastery/Lecture-10.md
         - "11: Correctness as Architecture Mastery": Phase 5 - Advanced Topics and Specialization/Track G - ML Systems Engineering/GLM-5.3-Flash Architecture Mastery/Lecture-11.md
         - "Capstone: The KDA-First Mastery Ladder": Phase 5 - Advanced Topics and Specialization/Track G - ML Systems Engineering/GLM-5.3-Flash Architecture Mastery/Lecture-12.md
+      - "Looped Transformers":
+        - Overview: Phase 5 - Advanced Topics and Specialization/Track G - ML Systems Engineering/Looped Transformers/README.md
+        - Laboratory Guide: Phase 5 - Advanced Topics and Specialization/Track G - ML Systems Engineering/Looped Transformers/Lab-Guide.md
+        - "Part A — What Looping Is":
+          - "01: Why Loop? Three Budgets": Phase 5 - Advanced Topics and Specialization/Track G - ML Systems Engineering/Looped Transformers/Lecture-01.md
+          - "02: Lineage and Anatomy of a Looped Block": Phase 5 - Advanced Topics and Specialization/Track G - ML Systems Engineering/Looped Transformers/Lecture-02.md
+          - "03: What Loops Can Compute": Phase 5 - Advanced Topics and Specialization/Track G - ML Systems Engineering/Looped Transformers/Lecture-03.md
+          - "04: Training Looped Models": Phase 5 - Advanced Topics and Specialization/Track G - ML Systems Engineering/Looped Transformers/Lecture-04.md
+          - "05: Adaptive Depth and Exit Gates": Phase 5 - Advanced Topics and Specialization/Track G - ML Systems Engineering/Looped Transformers/Lecture-05.md
+        - "Part B — Systems":
+          - "06: The KV Cache of a Looped Model": Phase 5 - Advanced Topics and Specialization/Track G - ML Systems Engineering/Looped Transformers/Lecture-06.md
+          - "07: Decode Speed and Parallel Loops": Phase 5 - Advanced Topics and Specialization/Track G - ML Systems Engineering/Looped Transformers/Lecture-07.md
+          - "08: Retrofitting a Pretrained Model": Phase 5 - Advanced Topics and Specialization/Track G - ML Systems Engineering/Looped Transformers/Lecture-08.md
+        - "Part C — Hardware and Applications":
+          - "09: Ouro-1.4B on a Jetson Orin Nano 8GB": Phase 5 - Advanced Topics and Specialization/Track G - ML Systems Engineering/Looped Transformers/Lecture-09.md
+          - "10: A Looped Block in ESP32-S3 Firmware": Phase 5 - Advanced Topics and Specialization/Track G - ML Systems Engineering/Looped Transformers/Lecture-10.md
+          - "11: Looped Transformers as Filters": Phase 5 - Advanced Topics and Specialization/Track G - ML Systems Engineering/Looped Transformers/Lecture-11.md
+          - "12: The 2026 Frontier and Capstone": Phase 5 - Advanced Topics and Specialization/Track G - ML Systems Engineering/Looped Transformers/Lecture-12.md
+        - Source Register: Phase 5 - Advanced Topics and Specialization/Track G - ML Systems Engineering/Looped Transformers/Sources.md
       - "Hardware-Aware LLM Quantization":
         - Overview: Phase 5 - Advanced Topics and Specialization/Track G - ML Systems Engineering/Hardware-Aware LLM Quantization/README.md
         - CPU Quantization Lab: Phase 5 - Advanced Topics and Specialization/Track G - ML Systems Engineering/Hardware-Aware LLM Quantization/CPU-Quantization-Lab.md
