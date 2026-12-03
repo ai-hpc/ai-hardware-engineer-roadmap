@@ -48,7 +48,7 @@ Another engineer must be able to rerun every number. Ship:
 
 * **Versions:** Isaac Sim, ESP-IDF, JetPack and Jetson Linux, ROS 2 distribution, compiler and flags, and this repository's commit.
 * **Data:** clean recordings with manifests, the noise seeds, and the fault-injection script.
-* **Evidence:** test output (41 CPU checks plus yours), the NEES/NIS report, the parity report from both builds, the ESP32 and Jetson timing tables, and the monitor's detection and false-alarm table.
+* **Evidence:** test output (47 CPU checks plus yours), the NEES/NIS report, the parity report from both builds, the ESP32 and Jetson timing tables, and the monitor's detection and false-alarm table.
 * **Limits:** what the simulator could not test (Lecture 03's table), which numbers are analytical estimates, and which hardware was not available.
 
 ## 5. Grading rubric

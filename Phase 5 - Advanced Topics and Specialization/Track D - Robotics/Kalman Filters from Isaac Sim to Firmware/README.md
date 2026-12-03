@@ -5,7 +5,7 @@
 <div markdown="1">
 <p class="course-identity__eyebrow">Phase 5 · Robotics · Special Course</p>
 <p class="course-identity__title">Design a robot state estimator against simulator ground truth, prove it is consistent, and ship the same filter code as ESP32 firmware and as a real-time process on a Jetson Orin Nano 8GB.</p>
-<p class="course-identity__meta">12 lectures · 41 tested CPU checks, including C parity tests · ESP32-S3 and Jetson Orin Nano 8GB tracks · Isaac Sim ground truth</p>
+<p class="course-identity__meta">12 lectures · 47 tested CPU checks, including C parity tests · ESP32-S3 and Jetson Orin Nano 8GB tracks · Isaac Sim ground truth</p>
 </div>
 </div>
 
@@ -37,12 +37,14 @@ A Kalman filter is twenty lines of algebra. A robot estimator that you can trust
 
 | Track | Hardware | What you can do | Status in this repository |
 |---|---|---|---|
-| **CPU** | Any laptop | Every Python lab, the C core built in float32 and float64, parity, protocol and Linux timing-loop tests | Tested here: 41 checks, also run in CI |
+| **CPU** | Any laptop | Every Python lab, the C core built in float32 and float64, parity, protocol and Linux timing-loop tests | Tested here: 47 checks, also run in CI |
 | **ESP32** | ESP32-S3 DevKit, an MPU-6050 (or similar) breakout, a 3.3 V USB-UART adapter | Lecture 10: attitude firmware with a real IMU; hardware-in-the-loop with replayed logs | Firmware source provided, **not built here** (no ESP-IDF on the review machine) |
 | **Jetson** | Jetson Orin Nano 8GB developer kit, JetPack 7.2.x, ROS 2 Jazzy | Lecture 11: real-time loop measurements, ROS 2 node, comparison with `robot_localization` | Linux loop tested on a PC; ROS 2 package **not built here** |
-| **Simulator** | A workstation that meets [Isaac Sim's requirements](../Isaac%20Sim%20and%20Isaac%20Lab/Compatibility.md) | Lecture 03: recording ground truth; Lecture 11: live ROS 2 bridge | Recorder script written against the documented 6.x API, **not executed here** |
+| **Simulator** | A workstation that meets [Isaac Sim's requirements](../Isaac%20Sim%20and%20Isaac%20Lab/Compatibility.md) | Lecture 03: recording ground truth; Lecture 11: live ROS 2 bridge | Recorder **executed** on Isaac Sim 6.1 (Windows 11, RTX 4060 8 GB, December 2026); not run in CI |
 
-Every GPU or board exercise has a CPU fallback: the synthetic generator writes logs in exactly the schema the Isaac recorder writes, so a missing simulator or board changes where the data comes from, not what you can test.
+Every GPU or board exercise has a CPU fallback: the synthetic generator writes logs in exactly the schema the Isaac recorder writes, so a missing simulator or board changes where the data comes from, not what you can test. The Isaac recording this course was measured on ships in `labs/data/` (MD5 `e9b49ae0416036c0ecd5cbbcffc73a50`).
+
+**New to Kalman filters, or want to see one work first?** The hands-on companion [Kalman Filter Inside Isaac Sim](../Kalman%20Filter%20Inside%20Isaac%20Sim/README.md) takes one run in the Isaac Sim window apart in 7 lessons: what each line, dot and ring is, and why the filter does what it does.
 
 ---
 

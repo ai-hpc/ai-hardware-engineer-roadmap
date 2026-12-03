@@ -18,10 +18,17 @@ Accelerometer update for a z-up world, sensor reporting specific force
 Injection q ← q ⊗ Exp(δθ̂), b_g ← b_g + δb̂, then reset P ← G P Gᵀ with
 G = blockdiag(I - [δθ̂/2]×, I). Gravity carries no yaw information, so the yaw
 variance grows without bound unless a heading sensor is added.
+
+On a vehicle the accelerometer also measures the vehicle's own acceleration, and
+a horizontal acceleration changes |a| only at second order, so the norm gate
+cannot see it. Pass that part as ``linear`` (for a ground robot, WheelAcceleration
+gives (dv/dt, v·ω, 0) from the wheels and gyro); Lecture 06 measures what
+happens without it.
 """
 from __future__ import annotations
 
 import math
+from collections import deque
 from dataclasses import dataclass
 
 from consistency import gate
@@ -87,9 +94,11 @@ class AttitudeESKF:
         g = self.params.gravity
         return [r[2][0] * g, r[2][1] * g, r[2][2] * g]      # Rᵀ [0, 0, g]
 
-    def update_accel(self, acc) -> UpdateResult:
-        if not all_finite(acc):
+    def update_accel(self, acc, linear=(0.0, 0.0, 0.0)) -> UpdateResult:
+        """``linear``: body-frame specific force from the vehicle's own acceleration, removed before the gates."""
+        if not (all_finite(acc) and all_finite(linear)):
             return UpdateResult(False, math.nan, "non_finite")
+        acc = [acc[i] - linear[i] for i in range(3)]
         norm = math.sqrt(sum(a * a for a in acc))
         if abs(norm - self.params.gravity) > self.params.accel_gate:
             return UpdateResult(False, math.nan, "dynamic")
@@ -117,3 +126,26 @@ class AttitudeESKF:
         r = q_to_rotmat(self.q)                     # local error δθ_world = R δθ
         row = r[axis]
         return sum(row[i] * sum(self.P[i][j] * row[j] for j in range(3)) for i in range(3))
+
+
+class WheelAcceleration:
+    """Body-frame specific force from a ground robot's own motion: (dv/dt, v·ω, 0).
+
+    v comes from the wheel encoders and is differenced over ``window`` samples: a
+    one-sample difference of encoder speeds at 200 Hz is mostly noise (about
+    0.3 m/s² for the course's encoders). ω is the bias-corrected gyro z rate.
+    Assumes level ground and an IMU near the axle centre.
+    """
+
+    def __init__(self, radius: float, window: int = 10):
+        self.radius = radius
+        self.speeds = deque(maxlen=window + 1)
+        self.dts = deque(maxlen=window)
+
+    def update(self, wheel_l: float, wheel_r: float, dt: float, yaw_rate: float) -> tuple[float, float, float]:
+        v = self.radius * 0.5 * (wheel_l + wheel_r)
+        self.speeds.append(v)
+        self.dts.append(dt)
+        span = sum(self.dts) if len(self.speeds) == self.speeds.maxlen else 0.0
+        a_x = (self.speeds[-1] - self.speeds[0]) / span if span > 0 else 0.0
+        return (a_x, v * yaw_rate, 0.0)

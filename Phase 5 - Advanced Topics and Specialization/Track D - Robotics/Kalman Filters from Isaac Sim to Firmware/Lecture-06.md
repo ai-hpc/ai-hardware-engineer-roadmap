@@ -70,13 +70,40 @@ With the end-point rule the yaw error grows by 4° with the filter fully confide
 
 `synthetic_tilt(shake=(12.0, 13.0, 3.0))` adds a 3 m/s² non-gravity acceleration for one second. **Measured here:** of the 201 accelerometer samples in that second, 161 failed the magnitude gate and 39 the NIS gate; one passed. None of the 3,799 samples outside the window was rejected. Roll and pitch error stayed at 0.32 mrad RMS (0.71 mrad worst) over the run. The gyro carried the attitude through the disturbance; a gyro bias error of 0.004 rad/s would have added only 4 mrad in that second. `test_tracks_roll_pitch_learns_bias_and_rejects_shake` asserts the rejection pattern with room for the 0.1% false rejections a 99.9% gate makes by design.
 
-## 7. Alternatives you will meet
+## 7. On a driving robot: the acceleration the gate cannot see
+
+Mount the same filter on the robot of Lecture 05 and it fails, quietly. While the robot speeds up, slows down or turns, the accelerometer also measures the vehicle's own acceleration: \( \dot v \) along body x and the centripetal \( v\omega \) along body y. A horizontal acceleration \( a \) changes the magnitude only at second order, \( \|f\| = \sqrt{g^2 + a^2} \approx g + a^2/2g \), so 1 m/s² adds 0.05 m/s², far inside the 0.5 m/s² dynamic gate. The NIS gate catches the large readings. The smaller ones pass, tilt the estimate, and through that tilt the filter "learns" a vertical gyro bias it has no information about.
+
+**Measured here** on the course drive (`synthetic_drive`, 5 seeds) and on the Isaac Sim Jetbot recording of Lecture 03 (5 noise seeds; the Jetbot drives the same profile at 0.6 times the speed), with the final yaw error divided by the filter's own yaw standard deviation:
+
+| Accelerometer handling | Synthetic: tilt RMS | Synthetic: \( \lvert\text{yaw error}\rvert/\sigma \) | Isaac: tilt RMS | Isaac: \( \lvert\text{yaw error}\rvert/\sigma \) |
+|---|---|---|---|---|
+| As in Section 3 | 14–20 mrad | 11–17 | 4.9–5.2 mrad | 3.1–11.2 |
+| Minus the robot's own acceleration (`WheelAcceleration`) | 1.2–1.3 mrad | 0.4–1.0 | 0.8–1.0 mrad | 0.5–1.5 |
+| Skipped while the wheels report motion | 1.9–3.6 mrad | 0.0–1.9 | 1.4–5.2 mrad | 0.4–5.8 |
+
+Uncompensated, the filter ends the first synthetic seed 55° wrong in yaw while reporting σ = 4°, and its vertical bias estimate peaks at 0.14 rad/s against a truth of 0.010.
+
+The fix uses sensors the robot already has. `WheelAcceleration(radius)` turns the wheel encoders and the bias-corrected gyro into the body-frame specific force of the robot's own motion, \( (\dot v,\, v\omega,\, 0) \), differencing \( v \) over 10 samples, because a one-sample difference of encoder speeds at 200 Hz is mostly noise (about 0.3 m/s²). `update_accel(acc, linear=...)` subtracts it before both gates:
+
+```python
+wheels = WheelAcceleration(radius=0.033)
+for prev, row in zip(rows, rows[1:]):
+    dt = row["t"] - prev["t"]
+    f.predict((row["gyro_x"], row["gyro_y"], row["gyro_z"]), dt)
+    linear = wheels.update(row["wheel_l"], row["wheel_r"], dt, row["gyro_z"] - f.b[2])
+    f.update_accel((row["acc_x"], row["acc_y"], row["acc_z"]), linear=linear)
+```
+
+`test_driving_robot_needs_its_own_acceleration_removed` asserts the first two rows on a 9 s drive: beyond 5σ and 8 mrad without the correction, within 3σ and 3 mrad with it. Skipping updates while moving is simpler, and it held on synthetic data, but on the Isaac recording it was overconfident in two of five runs. The correction assumes level ground and an IMU near the axle centre; on a slope or with a lever arm, those terms must be added too. The C core of Lecture 09 implements Section 3 as it stands, for the hand-held board of Lecture 10. On a driving robot, subtract the same vector from the accelerometer reading before calling `kf_att_update_accel`, or skip the update while the wheels report motion.
+
+## 8. Alternatives you will meet
 
 * **Madgwick and Mahony filters** are complementary-filter variants: very cheap, no covariance, a single gain. They are good baselines and good fallbacks. Compare them with this filter on the same log, and remember they cannot gate on NIS.
 * **Espressif's esp-dsp** library ships an EKF example for IMU attitude with a 13-element state that estimates gyroscope errors (`idf.py create-project-from-example "espressif/esp-dsp:kalman"`). It is a useful second implementation to compare against on the ESP32, but check its conventions (quaternion order, frames, gravity sign) before comparing numbers.
 * **Full inertial navigation** adds position, velocity and accelerometer bias (15 states). It needs position or velocity aiding (wheels, GNSS, vision): without it, double-integrated acceleration diverges within seconds.
 
-## 8. Exercise
+## 9. Exercise
 
 **Exercise / pseudocode** (CPU):
 
@@ -88,11 +115,12 @@ With the end-point rule the yaw error grows by 4° with the filter fully confide
 
 ## Failure clinic and self-check
 
-**Failure clinic:** an accelerometer model with the gravity sign flipped converges upside down. A global-error \( H \) paired with a local-error injection makes the filter consistent only near the identity attitude. Quaternions read in (x, y, z, w) order as (w, x, y, z) give a 180° flip that the filter tries, and fails, to correct. The yaw estimate is shipped to a controller with its 21° standard deviation ignored.
+**Failure clinic:** an accelerometer model with the gravity sign flipped converges upside down. A global-error \( H \) paired with a local-error injection makes the filter consistent only near the identity attitude. Quaternions read in (x, y, z, w) order as (w, x, y, z) give a 180° flip that the filter tries, and fails, to correct. The yaw estimate is shipped to a controller with its 21° standard deviation ignored. The hand-held board's filter is moved onto a wheeled robot without removing the robot's own acceleration, and it reports a confident yaw that is tens of degrees off.
 
 1. **Why is the error state 3-D when the quaternion is 4-D?** The unit norm removes one degree of freedom; the error is a small rotation vector.
 2. **Why does a rotation about gravity not change the accelerometer prediction?** \( [h]_\times h = 0 \): the measurement Jacobian has no component along \( h \).
 3. **Why do all three bias components become observable when the board tumbles?** Each body axis spends time horizontal, where a bias on that axis tilts the predicted gravity.
 4. **The gate rejected 200 samples in one second. Was attitude lost?** No; the gyro integrated through it, and the error budget for one second of bias error is milliradians.
+5. **Why does the dynamic gate pass a robot braking at 1 m/s²?** A horizontal acceleration changes \( \|f\| \) by about \( a^2/2g \), here 0.05 m/s², ten times below the gate. Remove the robot's own acceleration instead (Section 7).
 
 [Previous: an EKF for a differential-drive robot](Lecture-05.md) · [Course index](README.md) · [Next: is the filter telling the truth?](Lecture-07.md)

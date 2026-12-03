@@ -61,7 +61,7 @@ KF_COURSE='Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalma
 python3 -m unittest discover -s "$KF_COURSE/labs" -p 'test_*.py'
 ```
 
-On the review machine the 41 checks pass in about 30 CPU-seconds. Several of them compile C with `cc` and skip on a machine without a compiler. Read the test names: they are the contract of Section 4 written as code.
+On the review machine the 47 checks pass in about 47 seconds. Several of them compile C with `cc` and skip on a machine without a compiler. Read the test names: they are the contract of Section 4 written as code.
 
 ## 6. Exercise
 

@@ -1010,6 +1010,15 @@ nav:
           - "11: Jetson Orin Nano 8GB: Real-Time Linux and ROS 2": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filters from Isaac Sim to Firmware/Lecture-11.md
           - "12: Capstone: an Estimator You Can Ship": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filters from Isaac Sim to Firmware/Lecture-12.md
         - Source Register: Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filters from Isaac Sim to Firmware/Sources.md
+      - "Hands-on Course: Kalman Filter Inside Isaac Sim":
+        - Overview: Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filter Inside Isaac Sim/README.md
+        - "01: What You Are Watching": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filter Inside Isaac Sim/Lesson-01.md
+        - "02: Truth and Sensors": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filter Inside Isaac Sim/Lesson-02.md
+        - "03: Predict: Driving Blind": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filter Inside Isaac Sim/Lesson-03.md
+        - "04: Update: A Measurement Arrives": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filter Inside Isaac Sim/Lesson-04.md
+        - "05: Is the Filter Honest?": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filter Inside Isaac Sim/Lesson-05.md
+        - "06: Which Way Is Down?": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filter Inside Isaac Sim/Lesson-06.md
+        - "07: Experiments and Capstone": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filter Inside Isaac Sim/Lesson-07.md
       - "Special Course: VLA Optimization & Action-Parity Harness":
         - Overview: Phase 5 - Advanced Topics and Specialization/Track D - Robotics/VLA Optimization and Action-Parity Harness/README.md
         - CPU Action-Parity Lab: Phase 5 - Advanced Topics and Specialization/Track D - Robotics/VLA Optimization and Action-Parity Harness/CPU-Action-Parity-Lab.md

@@ -1,0 +1,73 @@
+{
+  "accel_convention": "specific_force",
+  "fix": {
+    "delay_s": 0.0,
+    "rate_hz": 0.0
+  },
+  "generator": {
+    "body_path": "/World/Robot/chassis",
+    "command_tracking_rms": [
+      0.00029,
+      0.00139
+    ],
+    "ground_truth_rates": "central differences of the chassis pose",
+    "gyro_source": "pose",
+    "imu_gyro_drift_rad_s": 0.09476101300998867,
+    "imu_gyro_minus_pose_mean": [
+      0.000597,
+      -0.094772,
+      0.001825
+    ],
+    "isaac_sim_version": "6.1.0",
+    "joint_velocity_minus_angle_rate_mean": [
+      0.085037,
+      0.095456
+    ],
+    "joints": [
+      "left_wheel_joint",
+      "right_wheel_joint"
+    ],
+    "lag_s": 0.3,
+    "max_clock_drift_s": 3.552713678800501e-15,
+    "peak_wheel_target_rad_s": 11.0697,
+    "physics_device": "cpu",
+    "reported_v_wz_minus_pose_mean": [
+      -0.004198,
+      0.001829
+    ],
+    "robot_usd": "E:/kf-course/assets61/Isaac/Robots/NVIDIA/Jetbot/jetbot.usd",
+    "script": "isaac_record.py",
+    "settle_s": 1.0,
+    "solver": "TGS",
+    "spawn_z": 0.035500000000000004,
+    "speed_scale": 0.6,
+    "wall_s": 15.44,
+    "wheel_source": "angle",
+    "wheel_velocity_limits_rad_s": [
+      12.56,
+      12.56
+    ]
+  },
+  "gravity": 9.80667,
+  "imu_dt": 0.005,
+  "noise": {
+    "applied_by": "none"
+  },
+  "physics_dt": 0.005,
+  "quaternion_meaning": "body_to_world",
+  "quaternion_order": "wxyz",
+  "robot": {
+    "track_width": 0.1204,
+    "wheel_radius": 0.0335
+  },
+  "schema": "kf-sim-log/1",
+  "source": "isaac-sim",
+  "units": {
+    "acc": "m/s^2",
+    "gyro": "rad/s",
+    "position": "m",
+    "t": "s",
+    "wheel": "rad/s"
+  },
+  "world_frame": "z-up"
+}

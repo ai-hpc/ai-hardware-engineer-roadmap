@@ -1,4 +1,6 @@
 """Tests for the Python reference filters, sensor models and the log contract (standard library only)."""
+import contextlib
+import io
 import math
 import random
 import tempfile
@@ -10,14 +12,16 @@ from consistency import (ConstantVelocity1D, NisMonitor, averaged_band, chi2_ppf
                          run_cv_monte_carlo)
 from ekf_planar import (Event, PlanarEKF, PlanarParams, ReplayEKF, apply, drive_nees, events_from_log,
                         jacobian, process, simulate_model, wheel_odometry, wheel_sigmas)
-from eskf_attitude import AttitudeESKF, AttitudeParams
+import filter_tracks
+import filters_on_log
+from eskf_attitude import AttitudeESKF, AttitudeParams, WheelAcceleration
 from kf_linear import ComplementaryFilter, KalmanFilter, TiltKF, TiltParams, joseph_update, simple_update
 from kfmath import cholesky, eye, inv_spd, is_positive_definite, matmul, max_asymmetry, wrap_angle
-from quat import local_error, q_from_rotvec, q_mul, q_to_rotmat, skew
+from quat import local_error, q_from_rotvec, q_mul, q_to_rotmat, skew, yaw_of
 from sensor_models import (AxisNoise, allan_deviation, encoder_speeds, log_spaced_clusters, simulate_axis,
                            white_noise_density_from_adev)
-from sim_log import (NoiseSpec, SimLog, add_noise, read_log, synthetic_drive, synthetic_tilt, validate,
-                     write_log)
+from sim_log import (DEFAULT_PROFILE, NoiseSpec, SimLog, add_noise, gyro_attitude_rate_error, read_log,
+                     synthetic_drive, synthetic_tilt, validate, write_log)
 
 
 class MathAndStatistics(unittest.TestCase):
@@ -210,6 +214,20 @@ class LogContract(unittest.TestCase):
         del manifest["accel_convention"]
         self.assertIn("manifest_missing", self.codes(SimLog(self.log.rows, manifest)))
 
+    def test_gyro_must_follow_the_true_attitude(self):
+        clean = synthetic_drive(seed=1, noise=NoiseSpec(0.0, 0.0, (0.0, 0.0, 0.0), 0.0, 0.0, 0.0), fix_rate=1e-9)
+        clean.manifest["noise"] = {"applied_by": "none"}
+        self.assertLess(gyro_attitude_rate_error(clean.rows), 1e-4)
+        self.assertEqual(validate(clean), [])
+        # A pitch rate the body never turns at, as a physics solver can report for a resting chassis
+        # (0.095 rad/s on Isaac Sim 6.1's Jetbot, Lecture 03). The yaw check alone cannot see it.
+        phantom = SimLog([dict(r, gyro_y=r["gyro_y"] - 0.095) for r in clean.rows], clean.manifest)
+        self.assertIn("gyro_attitude_mismatch", self.codes(phantom))
+        self.assertNotIn("gyro_yaw_mismatch", self.codes(phantom))
+        noisy = self.mutated("gyro_y", lambda v: v - 0.095)
+        self.assertIn("gyro_attitude_mismatch", self.codes(noisy))
+        self.assertNotIn("gyro_attitude_mismatch", self.codes(self.log))   # an ordinary 0.01 rad/s bias passes
+
     def test_add_noise_to_clean_recording(self):
         clean = synthetic_drive(seed=1, noise=NoiseSpec(0.0, 0.0, (0.0, 0.0, 0.0), 0.0, 0.0, 0.0), fix_rate=1e-9)
         clean.manifest["noise"] = {"applied_by": "none"}
@@ -219,6 +237,25 @@ class LogContract(unittest.TestCase):
         with self.assertRaises(ValueError):
             add_noise(noisy, NoiseSpec(), seed=5)
 
+
+class FiltersOnLogTests(unittest.TestCase):
+    def test_report_on_a_clean_recording(self):
+        clean = synthetic_drive(seed=3, profile=DEFAULT_PROFILE[:3], fix_rate=1e-9,
+                                noise=NoiseSpec(0.0, 0.0, (0.0, 0.0, 0.0), 0.0, 0.0, 0.0))
+        clean.manifest["noise"] = {"applied_by": "none"}
+        with tempfile.TemporaryDirectory() as d:
+            write_log(clean, Path(d) / "c.csv", Path(d) / "c.json")
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                report = filters_on_log.main([str(Path(d) / "c.csv"), str(Path(d) / "c.json"),
+                                              "--seeds", "2", "--attitude-runs", "1"])
+        self.assertEqual(report["findings"], [])
+        self.assertAlmostEqual(report["geometry"]["calibrated_radius"], 0.033, delta=0.0005)
+        self.assertAlmostEqual(report["geometry"]["calibrated_track"], 0.16, delta=0.003)
+        self.assertEqual(report["planar"]["runs"], 2)
+        self.assertTrue(0.0 < report["planar_calibrated"]["nees_mean"] < 10.0)
+        self.assertLess(report["attitude_wheel_accel"]["tilt_rms_mrad"][0],
+                        report["attitude_as_is"]["tilt_rms_mrad"][0] / 3)
+        self.assertIn("planar EKF", out.getvalue())
 
 class PlanarEKFTests(unittest.TestCase):
     def test_jacobian_matches_finite_differences(self):
@@ -357,6 +394,80 @@ class AttitudeESKFTests(unittest.TestCase):
         before = (f.q, list(f.b), [list(r) for r in f.P])
         self.assertEqual(f.update_accel((math.nan, 0.0, 9.81)).reason, "non_finite")
         self.assertEqual((f.q, f.b, f.P), before)
+        self.assertEqual(f.update_accel((0.0, 0.0, 9.81), linear=(math.nan, 0.0, 0.0)).reason, "non_finite")
+        self.assertEqual((f.q, f.b, f.P), before)
+
+    def test_driving_robot_needs_its_own_acceleration_removed(self):
+        # The norm gate cannot see horizontal acceleration (second order in |a|). Uncompensated, the filter
+        # tilts, learns a vertical gyro bias it has no information about and becomes overconfident in yaw
+        # (measured 10-13 sigma, 11-12 mrad); with WheelAcceleration 0.1-0.3 sigma and 1.2-1.3 mrad.
+        for compensate, check in ((False, lambda r, t: r > 5 and t > 0.008), (True, lambda r, t: r < 3 and t < 0.003)):
+            for seed in (1, 2):
+                log = synthetic_drive(seed=seed, profile=DEFAULT_PROFILE[:3])
+                f = AttitudeESKF(AttitudeParams())
+                wheels, sq = WheelAcceleration(log.manifest["robot"]["wheel_radius"]), 0.0
+                for prev, row in zip(log.rows, log.rows[1:]):
+                    dt = row["t"] - prev["t"]
+                    f.predict((row["gyro_x"], row["gyro_y"], row["gyro_z"]), dt)
+                    linear = wheels.update(row["wheel_l"], row["wheel_r"], dt, row["gyro_z"] - f.b[2])
+                    f.update_accel((row["acc_x"], row["acc_y"], row["acc_z"]), linear if compensate else (0.0, 0.0, 0.0))
+                    sq += math.acos(max(-1.0, min(1.0, q_to_rotmat(f.q)[2][2]))) ** 2
+                last = log.rows[-1]
+                yaw_error = wrap_angle(yaw_of(f.q) - yaw_of((last["gt_qw"], last["gt_qx"], last["gt_qy"], last["gt_qz"])))
+                ratio = abs(yaw_error) / math.sqrt(f.world_axis_variance(2))
+                tilt_rms = math.sqrt(sq / (len(log.rows) - 1))
+                self.assertTrue(check(ratio, tilt_rms), (compensate, seed, ratio, tilt_rms))
+
+
+class FilterTracksTests(unittest.TestCase):
+    """filter_tracks.py: the tracks and the uncertainty ellipse that the Isaac Sim window draws."""
+
+    def test_ellipse_is_the_95_percent_contour(self):
+        k = filter_tracks.CHI2_2DOF_95
+        for pxx, pxy, pyy in ((0.04, 0.0, 0.01), (0.02, 0.012, 0.03), (1e-4, -5e-5, 4e-4)):
+            inv = inv_spd([[pxx, pxy], [pxy, pyy]])
+            points = filter_tracks.ellipse(1.0, -2.0, pxx, pxy, pyy)
+            self.assertAlmostEqual(points[0][0], points[-1][0])            # closed polyline
+            for x, y in points:
+                d = [x - 1.0, y + 2.0]
+                self.assertAlmostEqual(sum(d[i] * inv[i][j] * d[j] for i in range(2) for j in range(2)), k, places=9)
+        aligned = filter_tracks.ellipse(0.0, 0.0, 0.04, 0.0, 0.01)
+        self.assertAlmostEqual(max(abs(x) for x, _ in aligned), math.sqrt(k) * 0.2, places=9)
+        self.assertAlmostEqual(filter_tracks.semi_major(0.04, 0.0, 0.01), math.sqrt(k) * 0.2, places=12)
+
+    def test_tracks_tell_the_p0_story(self):
+        clean = synthetic_drive(seed=3, profile=DEFAULT_PROFILE[:3], fix_rate=1e-9,
+                                noise=NoiseSpec(0.0, 0.0, (0.0, 0.0, 0.0), 0.0, 0.0, 0.0))
+        clean.manifest["noise"] = {"applied_by": "none"}
+        tracks = filter_tracks.filter_tracks(clean, seed=1)
+        self.assertEqual(tracks["rms_m"], filter_tracks.filter_tracks(clean, seed=1)["rms_m"])   # seeded
+        self.assertEqual(len(tracks["fixes"]), 8)                       # 1 Hz over 9 s, the first at t = 1 s
+        e = tracks["ellipse_m"]
+        # P0 = R = (10 cm)^2 and the robot stands still before the first fix: a gain of 1/2 halves the variance
+        self.assertAlmostEqual(e["after_first_fix"] / e["before_first_fix"], 1 / math.sqrt(2), delta=0.01)
+        self.assertLess(tracks["rms_m"]["known_start"], tracks["rms_m"]["ekf"])
+        noisy, dead, expected, n = add_noise(clean, NoiseSpec(), seed=1, fix_rate=1.0), PlanarEKF(PlanarParams()), [], 0
+        for event in events_from_log(noisy.rows, noisy.manifest["robot"]["wheel_radius"],
+                                     noisy.manifest["robot"]["track_width"]):
+            if event.kind != "fix":                                      # dead reckoning never sees the fixes
+                apply(dead, event)
+            if event.kind == "gyro":
+                if n % 4 == 0:
+                    expected.append((dead.x[0], dead.x[1]))
+                n += 1
+        self.assertEqual(tracks["dead_reckoning"], expected)
+        blind = filter_tracks.filter_tracks(clean, seed=1, fix_rate=0.0)
+        self.assertEqual(blind["fixes"], [])
+        self.assertEqual(blind["ekf"], blind["dead_reckoning"])          # no fixes: the EKF is dead reckoning
+        self.assertGreater(blind["ellipse_m"]["end"], blind["ellipse_m"]["start"])   # and its doubt only grows
+
+    def test_command_line(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            tracks = filter_tracks.main(["--synthetic", "--seed", "2"])
+        self.assertIn("RMS position error against the truth", out.getvalue())
+        self.assertEqual(set(tracks["rms_m"]), {"ekf", "known_start", "dead_reckoning"})
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            filter_tracks.main(["--synthetic", "--fix-rate", "0"])
 
 
 if __name__ == "__main__":

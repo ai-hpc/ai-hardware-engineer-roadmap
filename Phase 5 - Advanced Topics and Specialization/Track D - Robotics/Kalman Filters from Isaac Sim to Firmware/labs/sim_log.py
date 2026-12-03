@@ -15,7 +15,7 @@ import random
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from quat import q_from_rotvec, q_mul, q_normalize, rotate, rotate_inverse, yaw_of
+from quat import q_conj, q_from_rotvec, q_mul, q_normalize, q_to_rotvec, rotate, rotate_inverse, yaw_of
 from sensor_models import bias_step_sigma, discrete_sigma
 
 SCHEMA = "kf-sim-log/1"
@@ -87,6 +87,31 @@ def _slope_through_origin(xs: list[float], ys: list[float]) -> float:
     return sum(x * y for x, y in zip(xs, ys)) / den if den > 0 else math.nan
 
 
+def gyro_attitude_rate_error(rows: list[dict], window: float = 1.0) -> float | None:
+    """Median rate (rad/s) at which the integrated gyro drifts away from the true attitude.
+
+    Each window starts from the true attitude, integrates the measured body rate (average of
+    consecutive samples) and compares the result with the true attitude at the window's end.
+    """
+    if len(rows) < 3:
+        return None
+    dt = (rows[-1]["t"] - rows[0]["t"]) / (len(rows) - 1)
+    n = int(round(window / dt)) if dt > 0 else 0
+    if n < 2 or len(rows) < n + 1:
+        return None
+    errors = []
+    for start in range(0, len(rows) - n, n):
+        q = tuple(rows[start][k] for k in ("gt_qw", "gt_qx", "gt_qy", "gt_qz"))
+        for j in range(start + 1, start + n + 1):
+            a, b = rows[j - 1], rows[j]
+            h = b["t"] - a["t"]
+            q = q_normalize(q_mul(q, q_from_rotvec(tuple(0.5 * (a[f"gyro_{c}"] + b[f"gyro_{c}"]) * h for c in "xyz"))))
+        q_true = tuple(rows[start + n][k] for k in ("gt_qw", "gt_qx", "gt_qy", "gt_qz"))
+        err = q_to_rotvec(q_mul(q_conj(q_true), q))
+        errors.append(math.sqrt(sum(e * e for e in err)) / (rows[start + n]["t"] - rows[start]["t"]))
+    return sorted(errors)[len(errors) // 2]
+
+
 def validate(log: SimLog, dt_tolerance: float = 0.01) -> list[Finding]:
     """Return a list of contract violations; an empty list means the log passed."""
     findings: list[Finding] = []
@@ -134,6 +159,15 @@ def validate(log: SimLog, dt_tolerance: float = 0.01) -> list[Finding]:
         slope = _slope_through_origin([w for w, _ in turning], [gz for _, gz in turning])
         if not 0.9 <= slope <= 1.1:
             findings.append(Finding("gyro_yaw_mismatch", f"world yaw rate from gyro / gt_wz slope {slope:.3f} (sign or axis wrong?)"))
+    # All three axes: the integrated gyro must follow the true attitude. Catches a rate the body never turns
+    # at (a physics-solver velocity on a resting body) and wrong roll/pitch axes. Ideal (clean) sensors get a
+    # tight limit; noisy logs a loose one, since an uncalibrated bias alone drifts ~0.01 rad/s.
+    drift = gyro_attitude_rate_error(rows)
+    clean = manifest.get("noise", {}).get("applied_by") in (None, "none")
+    limit = 0.005 if clean else 0.05
+    if drift is not None and drift > limit:
+        findings.append(Finding("gyro_attitude_mismatch", f"integrated gyro drifts from the true attitude at {drift:.4f} rad/s "
+                                                          f"(median of 1 s windows, limit {limit} for a {'clean' if clean else 'noisy'} log)"))
     norms = [abs(math.sqrt(r["gt_qw"] ** 2 + r["gt_qx"] ** 2 + r["gt_qy"] ** 2 + r["gt_qz"] ** 2) - 1.0) for r in rows]
     if max(norms) > 1e-3:
         findings.append(Finding("quaternion_norm", f"max |q|-1 = {max(norms):.2e}"))
