@@ -42,9 +42,9 @@ A Kalman filter is twenty lines of algebra. A robot estimator that you can trust
 | **Jetson** | Jetson Orin Nano 8GB developer kit, JetPack 7.2.x, ROS 2 Jazzy | Lecture 11: real-time loop measurements, ROS 2 node, comparison with `robot_localization` | Linux loop tested on a PC; ROS 2 package **not built here** |
 | **Simulator** | A workstation that meets [Isaac Sim's requirements](../Isaac%20Sim%20and%20Isaac%20Lab/Compatibility.md) | Lecture 03: recording ground truth; Lecture 11: live ROS 2 bridge | Recorder **executed** on Isaac Sim 6.1 (Windows 11, RTX 4060 8 GB, December 2026); not run in CI |
 
-Every GPU or board exercise has a CPU fallback: the synthetic generator writes logs in exactly the schema the Isaac recorder writes, so a missing simulator or board changes where the data comes from, not what you can test. The Isaac recording this course was measured on ships in `labs/data/` (MD5 `e9b49ae0416036c0ecd5cbbcffc73a50`).
+Every GPU or board exercise has a CPU fallback: the synthetic generator writes logs in exactly the schema the Isaac recorder writes, so a missing simulator or board changes where the data comes from, not what you can test. The Isaac recording this course was measured on ships in `labs/data/` (MD5 `e9b49ae0416036c0ecd5cbbcffc73a50`), with the camera log and marker detections of the same drive that the hands-on course's Part B uses (the frames themselves are not shipped).
 
-**New to Kalman filters, or want to see one work first?** The hands-on companion [Kalman Filter Inside Isaac Sim](../Kalman%20Filter%20Inside%20Isaac%20Sim/README.md) takes one run in the Isaac Sim window apart in 7 lessons: what each line, dot and ring is, and why the filter does what it does.
+**New to Kalman filters, or want to see one work first?** The hands-on companion [Kalman Filter Inside Isaac Sim](../Kalman%20Filter%20Inside%20Isaac%20Sim/README.md) takes one run in the Isaac Sim window apart in 10 lessons: what each line, dot and ring is, and why the filter does what it does. Its Part B adds the Jetbot's own camera as a sensor.
 
 ---
 

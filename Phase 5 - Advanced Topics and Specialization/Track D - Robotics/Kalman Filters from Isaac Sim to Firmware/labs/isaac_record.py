@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import json
 import math
 import statistics
 import sys
@@ -56,6 +57,13 @@ import traceback
 from pathlib import Path
 
 JETBOT = "/Isaac/Robots/NVIDIA/Jetbot/jetbot.usd"
+CAMERA_PRIM = "chassis/rgb_camera/jetbot_camera"   # the Jetbot's own camera, under --robot-path
+CAMERA_SIZE, CAMERA_PERIOD = (1280, 720), 0.1      # pixels; seconds between captures (10 Hz)
+BOARDS = {  # ArUco id: (x, y, facing in deg), in the world frame, where the drive starts at the origin facing +x;
+    # chosen so at least two are in view in every frame of the default drive (two sit on the rack face)
+    0: (3.56, 1.26, 180.0), 1: (3.41, 3.32, -140.0), 2: (1.41, 3.82, -100.0),
+    3: (-0.95, 2.40, 0.0), 4: (-0.95, 4.00, 0.0), 5: (2.56, 4.03, -120.0)}
+BOARD_SIZE, BOARD_CENTRE_Z = 0.40, 0.30            # m; the black marker is 2/3 of the board, inside a white margin
 # Camera views: (azimuth, elevation (deg) of the eye seen from the aim point; distance in planned-path sizes; aim
 # point's offset along x and height (m) from the path's centre). OVERHEAD frames the whole path from behind and above.
 OVERHEAD = (-90.0, 54.0, 1.86, 0.0, 0.0)
@@ -98,8 +106,13 @@ parser.add_argument("--hold", type=float, default=0.0,
                     help="with --gui: replay the drive for this many seconds after it, then close the window "
                          "(default: replay until you close it)")
 parser.add_argument("--snapshot", help="with --gui: save the final view to this PNG file")
-parser.add_argument("--env", help="with --gui: scenery around the drive: warehouse (the default), grid, a USD path, or "
-                                  "none. Its physics is stripped first, so it cannot change the log")
+parser.add_argument("--env", help="with --gui or --camera: scenery around the drive: warehouse (the default), grid, a "
+                                  "USD path, or none. Its physics is stripped first, so it cannot change the log")
+parser.add_argument("--camera", action="store_true",
+                    help="also record the Jetbot's own camera at 10 Hz with six ArUco boards around the drive, then "
+                         "detect them (visual_fixes.py): <out>.camera.json, <out>_camera/, <out>.landmarks.csv. "
+                         "Needs OpenCV in Isaac Sim's Python; the sensor log does not change. With --gui, the window "
+                         "then shows the EKF with these camera fixes instead of position fixes")
 parser.add_argument("--overlay-seed", type=int, help="with --gui: noise seed of the copy the drawn filters run on (1)")
 parser.add_argument("--overlay-fix-rate", type=float,
                     help="with --gui: position fixes per second for it (1.0; 0: none)")
@@ -107,8 +120,12 @@ parser.add_argument("--overlay-p0", type=float,
                     help="with --gui: the drawn EKF's initial position (m) and heading (rad) standard deviation (0.1)")
 args = parser.parse_args()
 overlay_args = (args.overlay_seed, args.overlay_fix_rate, args.overlay_p0)
-if (args.hold or args.snapshot or args.env or any(a is not None for a in overlay_args)) and not args.gui:
-    parser.error("--hold, --snapshot, --env and --overlay-* need --gui")
+if (args.hold or args.snapshot or any(a is not None for a in overlay_args)) and not args.gui:
+    parser.error("--hold, --snapshot and --overlay-* need --gui")
+if args.env and not (args.gui or args.camera):
+    parser.error("--env needs --gui or --camera (it is scenery for what renders)")
+if args.camera and args.overlay_fix_rate is not None:
+    parser.error("--overlay-fix-rate does nothing with --camera: the camera fixes replace the position fixes")
 OVERLAY = {"seed": 1 if args.overlay_seed is None else args.overlay_seed,
            "fix_rate": 1.0 if args.overlay_fix_rate is None else args.overlay_fix_rate,
            "p0": 0.1 if args.overlay_p0 is None else args.overlay_p0}
@@ -126,10 +143,11 @@ from isaacsim.core.experimental.objects import GroundPlane  # noqa: E402
 from isaacsim.core.experimental.prims import Articulation, RigidPrim  # noqa: E402
 from isaacsim.core.simulation_manager import SimulationManager  # noqa: E402
 from isaacsim.sensors.experimental.physics import IMU, IMUSensor  # noqa: E402
-from pxr import Gf, PhysxSchema, Sdf, Usd, UsdGeom, UsdLux, UsdPhysics  # noqa: E402
+from pxr import Gf, PhysxSchema, Sdf, Usd, UsdGeom, UsdLux, UsdPhysics, UsdShade  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from filter_tracks import ellipse, filter_tracks, report  # noqa: E402
+from landmarks import read_visual  # noqa: E402
 from quat import q_conj, q_mul, q_to_rotvec, rotate, yaw_of  # noqa: E402
 from sim_log import DEFAULT_PROFILE, SCHEMA, SimLog, gyro_attitude_rate_error, validate, write_log  # noqa: E402
 
@@ -263,14 +281,125 @@ def planned_path(segments, dt: float, lag: float) -> list[tuple[float, float]]:
 
 
 GREEN, RED, BLUE, YELLOW = (0.1, 0.8, 0.2, 1.0), (0.95, 0.25, 0.2, 1.0), (0.2, 0.5, 1.0, 1.0), (1.0, 0.85, 0.1, 1.0)
+MAGENTA = (0.9, 0.2, 0.9, 1.0)
+LENS_Z = 0.09                                      # m: about the height of the Jetbot camera, where the rays start
 PLAY_SIMULATIONS = "/app/player/playSimulations"   # carb setting: does an app update also step physics?
 RENDER_EVERY = 3                                   # physics steps per rendered frame with --gui (67 Hz at 5 ms)
+
+
+def dress_stage(env: str):
+    """Scenery, or plain lights, for anything that renders (the window or the camera); returns the overview view.
+
+    A new stage has no lights, and RTX renders it black."""
+    stage = stage_utils.get_current_stage()
+    view = Viewer.add_scenery(stage, env)
+    if view is None:
+        UsdLux.DomeLight.Define(stage, "/World/Lights/Dome").CreateIntensityAttr(1000.0)
+        UsdLux.DistantLight.Define(stage, "/World/Lights/Sun").CreateIntensityAttr(3000.0)   # shines down -z
+        return OVERHEAD
+    Viewer.wait_for_loading()
+    return view
+
+
+class CameraRecorder:
+    """--camera: six ArUco boards around the drive, and the Jetbot's own camera captured at 10 Hz.
+
+    The boards are plain textured quads with no physics, and a capture only renders (rep.orchestrator.step with no
+    timeline advance), so the sensor log is the same as without --camera. Each capture waits for its render: the
+    annotator's plain get_data() after an app update returns the previous capture's image (measured: 30 px off)."""
+
+    def __init__(self, out: str):
+        try:
+            import cv2
+        except ImportError as exc:
+            raise RuntimeError("--camera needs OpenCV (cv2) in Isaac Sim's Python, to draw the markers") from exc
+        import omni.replicator.core as rep
+
+        self.cv2, self.rep = cv2, rep
+        self.json_path, self.dir = Path(out + ".camera.json"), Path(out + "_camera")
+        self.dir.mkdir(parents=True, exist_ok=True)
+        stage = stage_utils.get_current_stage()
+        self.dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
+        for marker, (x, y, facing) in BOARDS.items():
+            self.board(stage, marker, x, y, facing)
+        self.camera = stage.GetPrimAtPath(f"{args.robot_path}/{CAMERA_PRIM}")
+        if not self.camera.IsValid():
+            raise RuntimeError(f"no camera at {args.robot_path}/{CAMERA_PRIM}")
+        self.chassis = stage.GetPrimAtPath(args.body_path)
+        lens = UsdGeom.Camera(self.camera)
+        self.fx = CAMERA_SIZE[0] * lens.GetFocalLengthAttr().Get() / lens.GetHorizontalApertureAttr().Get()
+        self.annotator = rep.AnnotatorRegistry.get_annotator("rgb")
+        self.annotator.attach([rep.create.render_product(str(self.camera.GetPath()), CAMERA_SIZE)])
+        self.frames = []
+
+    def board(self, stage, marker: int, x: float, y: float, facing: float) -> None:
+        cv2 = self.cv2
+        png = self.dir / f"marker_{marker}.png"
+        image = cv2.aruco.generateImageMarker(self.dictionary, marker, 400)
+        cv2.imwrite(str(png), cv2.copyMakeBorder(image, 100, 100, 100, 100, cv2.BORDER_CONSTANT, value=255))
+        root = UsdGeom.Xform.Define(stage, f"/World/Boards/board_{marker}")
+        root.AddTranslateOp().Set(Gf.Vec3d(x, y, BOARD_CENTRE_Z))
+        root.AddRotateZOp().Set(facing)
+        h = BOARD_SIZE / 2
+        mesh = UsdGeom.Mesh.Define(stage, f"/World/Boards/board_{marker}/quad")    # faces +x before the rotation
+        mesh.CreatePointsAttr([(0, -h, -h), (0, h, -h), (0, h, h), (0, -h, h)])
+        mesh.CreateFaceVertexCountsAttr([4])
+        mesh.CreateFaceVertexIndicesAttr([0, 1, 2, 3])
+        mesh.CreateDoubleSidedAttr(True)
+        UsdGeom.PrimvarsAPI(mesh).CreatePrimvar("st", Sdf.ValueTypeNames.TexCoord2fArray,
+                                                UsdGeom.Tokens.vertex).Set([(0, 0), (1, 0), (1, 1), (0, 1)])
+        base = f"/World/Boards/board_{marker}/look"
+        material = UsdShade.Material.Define(stage, base)
+        surface = UsdShade.Shader.Define(stage, f"{base}/surface")
+        surface.CreateIdAttr("UsdPreviewSurface")
+        surface.CreateInput("roughness", Sdf.ValueTypeNames.Float).Set(1.0)
+        reader = UsdShade.Shader.Define(stage, f"{base}/st")
+        reader.CreateIdAttr("UsdPrimvarReader_float2")
+        reader.CreateInput("varname", Sdf.ValueTypeNames.Token).Set("st")
+        texture = UsdShade.Shader.Define(stage, f"{base}/texture")
+        texture.CreateIdAttr("UsdUVTexture")
+        texture.CreateInput("file", Sdf.ValueTypeNames.Asset).Set(str(png.resolve()).replace("\\", "/"))
+        texture.CreateInput("sourceColorSpace", Sdf.ValueTypeNames.Token).Set("sRGB")
+        texture.CreateInput("st", Sdf.ValueTypeNames.Float2).ConnectToSource(reader.ConnectableAPI(), "result")
+        texture.CreateOutput("rgb", Sdf.ValueTypeNames.Float3)
+        surface.CreateInput("diffuseColor", Sdf.ValueTypeNames.Color3f).ConnectToSource(texture.ConnectableAPI(), "rgb")
+        material.CreateSurfaceOutput().ConnectToSource(surface.ConnectableAPI(), "surface")
+        UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(material)
+
+    def capture(self, t: float) -> None:
+        self.rep.orchestrator.step(delta_time=0.0, pause_timeline=False)      # render now and wait for it
+        rgb = np.asarray(self.annotator.get_data())
+        if rgb.ndim != 3 or rgb.size == 0:
+            print(f"WARNING: no camera image at t = {t:.3f} s", flush=True)
+            return
+        name = f"frame_{len(self.frames):04d}.jpg"
+        self.cv2.imwrite(str(self.dir / name), self.cv2.cvtColor(rgb[:, :, :3], self.cv2.COLOR_RGB2BGR),
+                         [self.cv2.IMWRITE_JPEG_QUALITY, 92])
+        pose = UsdGeom.Xformable(self.camera).ComputeLocalToWorldTransform(Usd.TimeCode.Default())
+        self.frames.append({"t": t, "file": f"{self.dir.name}/{name}", "camera_to_world": [v for row in pose for v in row]})
+
+    def write(self) -> Path:
+        now = Usd.TimeCode.Default()
+        in_chassis = (UsdGeom.Xformable(self.camera).ComputeLocalToWorldTransform(now)
+                      * UsdGeom.Xformable(self.chassis).ComputeLocalToWorldTransform(now).GetInverse())
+        w, h = CAMERA_SIZE
+        meta = {"schema": "kf-camera-log/1", "image_size": [w, h], "rate_hz": round(1.0 / CAMERA_PERIOD, 6),
+                "intrinsics": {"fx": self.fx, "fy": self.fx, "cx": w / 2, "cy": h / 2},
+                "camera_frame": "USD camera: +X right, +Y up, looks down -Z; 4x4 matrices are row-vector (p' = p M)",
+                "camera_in_chassis": [v for row in in_chassis for v in row],
+                "camera_offset_xy": [in_chassis[3][0], in_chassis[3][1]],
+                "markers": {"dictionary": "DICT_4X4_50", "board_size": BOARD_SIZE, "marker_size": BOARD_SIZE * 2 / 3,
+                            "boards": [{"id": i, "center": [x, y, BOARD_CENTRE_Z], "facing_deg": f}
+                                       for i, (x, y, f) in BOARDS.items()]},
+                "frames": self.frames}
+        self.json_path.write_text(json.dumps(meta, indent=1) + "\n")
+        return self.json_path
 
 
 class Viewer:
     """--gui: aims the camera, draws the paths into the scene, paces the drive and keeps the window open."""
 
-    def __init__(self, planned: list[tuple[float, float]]):
+    def __init__(self, planned: list[tuple[float, float]], view):
         import carb.settings
 
         self.settings = carb.settings.get_settings()
@@ -281,14 +410,6 @@ class Viewer:
             self.draw = _debug_draw.acquire_debug_draw_interface()
         else:
             print("GUI: WARNING: isaacsim.util.debug_draw is not available, so no paths are drawn", flush=True)
-        stage = stage_utils.get_current_stage()
-        view = self.add_scenery(stage, args.env or "warehouse")
-        if view is None:            # a new stage has no lights, and RTX renders it black
-            UsdLux.DomeLight.Define(stage, "/World/Lights/Dome").CreateIntensityAttr(1000.0)
-            UsdLux.DistantLight.Define(stage, "/World/Lights/Sun").CreateIntensityAttr(3000.0)   # shines down -z
-            view = OVERHEAD
-        else:
-            self.wait_for_loading()
         for _ in range(2):          # let the viewport pick up the new stage (timeline stopped: no physics)
             simulation_app.update()
         xs, ys = [p[0] for p in planned], [p[1] for p in planned]
@@ -402,12 +523,20 @@ class Viewer:
         simulation_app.update()     # renders only: PLAY_SIMULATIONS is off during the drive
         return simulation_app.is_running()
 
-    def show_filters(self, log: SimLog) -> None:
-        """Lecture 05's planar EKF on one seeded noisy copy of the drive (filter_tracks.py), drawn over the truth."""
-        self.tracks = filter_tracks(log, seed=OVERLAY["seed"], fix_rate=OVERLAY["fix_rate"], p0=OVERLAY["p0"])
+    def show_filters(self, log: SimLog, visual=None) -> None:
+        """Lecture 05's planar EKF on one seeded noisy copy of the drive (filter_tracks.py), drawn over the truth.
+        visual (landmarks.read_visual): the camera's fixes on the ArUco boards replace the position fixes."""
+        self.tracks = filter_tracks(log, seed=OVERLAY["seed"], fix_rate=OVERLAY["fix_rate"], p0=OVERLAY["p0"],
+                                    visual=visual)
         self.draw_overlay()
-        print("GUI: green = true path, yellow = position fixes, red = wheels + gyro only (dead reckoning), "
-              "blue = planar EKF with the fixes and its 95% position ellipse", flush=True)
+        if visual:
+            print("GUI: green = true path, red = wheels + gyro only (dead reckoning), blue = planar EKF with the "
+                  "camera fixes and its 95% position ellipse; during the replays, a yellow line from the EKF's "
+                  "position to each board the camera saw in its latest frame (magenta: refused by the gate)",
+                  flush=True)
+        else:
+            print("GUI: green = true path, yellow = position fixes, red = wheels + gyro only (dead reckoning), "
+                  "blue = planar EKF with the fixes and its 95% position ellipse", flush=True)
         for line in report(self.tracks):
             print("GUI:", line, flush=True)
 
@@ -428,6 +557,12 @@ class Viewer:
             ex, ey = tracks["ekf"][n - 1]
             self.lines(ellipse(ex, ey, *tracks["ekf_cov"][n - 1]), BLUE, width=2.0)
             self.dots([(ex, ey)], BLUE, size=9.0)
+            if upto is not None and tracks["settings"].get("visual"):     # the camera's latest frame
+                seen = [(m, ok) for t, m, ok in tracks["rays"] if upto - CAMERA_PERIOD < t <= upto + 1e-9]
+                if seen:
+                    self.draw.draw_lines([(ex, ey, LENS_Z)] * len(seen),
+                                         [(*tracks["boards"][m], BOARD_CENTRE_Z) for m, _ in seen],
+                                         [YELLOW if ok else MAGENTA for _, ok in seen], [2.0] * len(seen))
 
     def snapshot(self, path: str) -> None:
         """Save the viewport as a PNG.
@@ -501,6 +636,8 @@ def main() -> int:
     imu = IMUSensor(IMU.create(f"{args.body_path}/imu"))        # filter widths 1: raw readings, no averaging delay
     robot = Articulation(args.robot_path, positions=[[0.0, 0.0, spawn_z]], reset_xform_op_properties=True)
     body = RigidPrim(args.body_path)
+    camera = CameraRecorder(args.out) if args.camera else None
+    camera_every = max(1, int(round(CAMERA_PERIOD / args.dt)))
 
     segments, start = [], 0.0
     for duration, v_target, w_target in DEFAULT_PROFILE:
@@ -514,7 +651,8 @@ def main() -> int:
               "(physxJoint:maxJointVelocity): both wheels would clamp and the robot would drive straight through "
               f"the turns. Use --speed-scale {0.9 * args.speed_scale * min(limits) / peak:.2f} or lower.", flush=True)
         return 3
-    viewer = Viewer(planned_path(segments, args.dt, args.lag)) if args.gui else None
+    view = dress_stage(args.env or "warehouse") if (args.gui or args.camera) else None
+    viewer = Viewer(planned_path(segments, args.dt, args.lag), view) if args.gui else None
 
     app_utils.play()
     simulation_app.update()
@@ -566,6 +704,8 @@ def main() -> int:
                      "gt_x": pos[0], "gt_y": pos[1], "gt_z": pos[2], "gt_qw": quat[0], "gt_qx": quat[1],
                      "gt_qy": quat[2], "gt_qz": quat[3], "gt_v": v_body, "gt_wz": ang[2],
                      "fix_valid": 0.0, "fix_t": 0.0, "fix_x": 0.0, "fix_y": 0.0})
+        if camera and (k + 1) % camera_every == 0:
+            camera.capture(t)
         if (viewer and (k + 1) % RENDER_EVERY == 0
                 and not viewer.frame(t, wall0, (float(pos[0]), float(pos[1])), trail=True, follow=True)):
             print("GUI: the window was closed before the drive finished; nothing was written", flush=True)
@@ -614,7 +754,7 @@ def main() -> int:
                     "body_path": args.body_path, "joints": [args.left_joint, args.right_joint], "spawn_z": float(spawn_z),
                     "settle_s": args.settle, "lag_s": args.lag, "speed_scale": args.speed_scale,
                     "physics_device": "cpu", "max_clock_drift_s": float(clock_drift), "wall_s": round(wall, 2),
-                    "gui": args.gui,
+                    "gui": args.gui, "camera_log": Path(args.out + ".camera.json").name if camera else None,
                     "solver": args.solver, "gyro_source": args.gyro, "imu_gyro_drift_rad_s": float(imu_drift),
                     "imu_gyro_minus_pose_mean": [round(float(v), 6) for v in imu_minus_pose],
                     "reported_v_wz_minus_pose_mean": [round(float(v), 6) for v in reported_minus_pose],
@@ -635,9 +775,25 @@ def main() -> int:
         print("FINDING", finding.code, finding.detail)
     write_log(log, Path(args.out + ".csv"), Path(args.out + ".json"))
     print(f"wrote {len(rows)} rows to {args.out}.csv in {wall:.1f} s wall; findings: {len(problems)}", flush=True)
+    visual = None
+    if camera:                  # after the sensor log: a detection problem cannot cost the recording
+        camera_json = camera.write()
+        print(f"camera: wrote {len(camera.frames)} frames to {camera.dir} and {camera_json}", flush=True)
+        try:
+            import visual_fixes
+
+            detections, camera_meta = visual_fixes.detect(camera_json)
+            visual_fixes.write_landmarks(detections, Path(args.out + ".landmarks.csv"))
+            for line in visual_fixes.accuracy(detections, len(camera_meta["frames"])):
+                print("camera:", line, flush=True)
+            print(f"camera: wrote {args.out}.landmarks.csv", flush=True)
+            visual = read_visual(args.out + ".landmarks.csv", camera_json)
+        except Exception:       # the frames are saved: visual_fixes.py can be run on them later
+            traceback.print_exc()
+            print("camera: detection failed; the window shows position fixes instead", flush=True)
     if viewer:                  # the log is already on disk: closing the window from here on loses nothing
         viewer.overview()
-        viewer.show_filters(log)
+        viewer.show_filters(log, visual)
         if args.snapshot:
             viewer.snapshot(args.snapshot)
         zeros = np.zeros((1, 3))

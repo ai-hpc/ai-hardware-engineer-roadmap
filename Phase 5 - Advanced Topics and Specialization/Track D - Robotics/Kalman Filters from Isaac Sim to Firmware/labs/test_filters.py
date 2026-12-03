@@ -1,5 +1,6 @@
 """Tests for the Python reference filters, sensor models and the log contract (standard library only)."""
 import contextlib
+import importlib.util
 import io
 import math
 import random
@@ -10,13 +11,15 @@ from pathlib import Path
 
 from consistency import (ConstantVelocity1D, NisMonitor, averaged_band, chi2_ppf, fraction_inside, nees,
                          run_cv_monte_carlo)
-from ekf_planar import (Event, PlanarEKF, PlanarParams, ReplayEKF, apply, drive_nees, events_from_log,
-                        jacobian, process, simulate_model, wheel_odometry, wheel_sigmas)
+from ekf_planar import (Event, PlanarEKF, PlanarParams, ReplayEKF, apply, default_p0, drive_nees, events_from_log,
+                        jacobian, process, process_noise, simulate_model, wheel_odometry, wheel_sigmas)
 import filter_tracks
 import filters_on_log
+import landmarks
+import visual_consistency
 from eskf_attitude import AttitudeESKF, AttitudeParams, WheelAcceleration
 from kf_linear import ComplementaryFilter, KalmanFilter, TiltKF, TiltParams, joseph_update, simple_update
-from kfmath import cholesky, eye, inv_spd, is_positive_definite, matmul, max_asymmetry, wrap_angle
+from kfmath import cholesky, eye, inv_spd, is_positive_definite, matmul, max_asymmetry, transpose, wrap_angle
 from quat import local_error, q_from_rotvec, q_mul, q_to_rotmat, skew, yaw_of
 from sensor_models import (AxisNoise, allan_deviation, encoder_speeds, log_spaced_clusters, simulate_axis,
                            white_noise_density_from_adev)
@@ -318,6 +321,48 @@ class PlanarEKFTests(unittest.TestCase):
         self.assertEqual(a.ekf.P, b.ekf.P)
         self.assertEqual(b.process(Event(b.history[-1][0].t - 5.0, "fix", (0.0, 0.0))).reason, "too_old")
 
+    def test_exact_q_is_van_loans_integral(self):
+        """The closed form equals the integral of Φ(τ) G Qc Gᵀ Φ(τ)ᵀ over the step, by Simpson's rule."""
+        params, dt, x = PlanarParams(exact_q=True), 0.5, [0.3, -0.2, 0.7, 0.4, 0.2, 0.01]
+        a = [[f - (1.0 if i == j else 0.0) for j, f in enumerate(row)] for i, row in enumerate(jacobian(x, 1.0))]
+        a2 = matmul(a, a)
+        self.assertTrue(all(v == 0.0 for row in matmul(a2, a) for v in row))     # A³ = 0: Φ(τ) = I + Aτ + A²τ²/2
+        qc = [[0.0] * 6 for _ in range(6)]
+        qc[3][3], qc[4][4], qc[5][5] = params.sigma_a ** 2, params.sigma_alpha ** 2, params.sigma_bw ** 2
+        steps, total = 200, [[0.0] * 6 for _ in range(6)]
+        for k in range(steps + 1):
+            tau, weight = dt * k / steps, (1 if k in (0, steps) else 4 if k % 2 else 2) * dt / (3 * steps)
+            phi = [[(i == j) + a[i][j] * tau + a2[i][j] * tau * tau / 2 for j in range(6)] for i in range(6)]
+            term = matmul(matmul(phi, qc), transpose(phi))
+            total = [[total[i][j] + weight * term[i][j] for j in range(6)] for i in range(6)]
+        q = process_noise(params, dt, x)
+        for i in range(6):
+            for j in range(6):
+                self.assertAlmostEqual(q[i][j], total[i][j], delta=1e-14 + 1e-9 * abs(total[i][j]))
+        first_order = process_noise(PlanarParams(), dt)
+        self.assertEqual([first_order[i][j] for i in range(3) for j in range(6)], [0.0] * 18)
+        with self.assertRaises(ValueError):
+            process_noise(params, dt)
+
+    def test_exact_q_turns_the_heading_by_the_trapezoid_rule(self):
+        """A gyro reading that reveals a new rate also moves the heading by half a step of the change, so the
+        filter integrates the rate like the trapezoid rule. The first-order Q leaves it behind by ω dt / 2."""
+        dt, top = 0.005, 0.5
+        errors = {}
+        for exact in (False, True):
+            p0 = default_p0()
+            p0[5][5] = 1e-12                                   # bias known: the gyro reads the rate alone
+            ekf, heading, previous = PlanarEKF(PlanarParams(exact_q=exact), p0=p0), 0.0, 0.0
+            for k in range(400):
+                rate = top * min(max(k - 100, 0), 200) / 200   # rest, a 1 s ramp to 0.5 rad/s, hold
+                ekf.predict(dt)
+                heading += 0.5 * (previous + rate) * dt
+                self.assertTrue(ekf.update_gyro(rate).accepted)
+                previous = rate
+            errors[exact] = ekf.x[2] - heading
+        self.assertAlmostEqual(errors[False], -top * dt / 2, delta=0.05 * top * dt / 2)
+        self.assertLess(abs(errors[True]), 0.05 * top * dt / 2)
+
 
 class AttitudeESKFTests(unittest.TestCase):
     def test_measurement_jacobian_matches_finite_differences(self):
@@ -419,6 +464,66 @@ class AttitudeESKFTests(unittest.TestCase):
                 self.assertTrue(check(ratio, tilt_rms), (compensate, seed, ratio, tilt_rms))
 
 
+class LandmarkTests(unittest.TestCase):
+    """landmarks.py: range and bearing from a body-mounted camera to a known landmark."""
+
+    def test_jacobian_matches_finite_differences(self):
+        rng, eps = random.Random(11), 1e-6
+        for _ in range(20):
+            x = [rng.uniform(-2, 2), rng.uniform(-2, 2), rng.uniform(-3.1, 3.1), 0.3, 0.1, 0.01]
+            landmark, offset = (rng.uniform(-4, 4), rng.uniform(-4, 4)), (rng.uniform(0, 0.2), rng.uniform(-0.05, 0.05))
+            hm = landmarks.jacobian(x, landmark, offset)
+            for j in range(6):
+                plus, minus = list(x), list(x)
+                plus[j] += eps
+                minus[j] -= eps
+                hp, hn = landmarks.range_bearing(plus, landmark, offset), landmarks.range_bearing(minus, landmark, offset)
+                self.assertAlmostEqual(hm[0][j], (hp[0] - hn[0]) / (2 * eps), places=5)
+                self.assertAlmostEqual(hm[1][j], wrap_angle(hp[1] - hn[1]) / (2 * eps), places=5)
+
+    def test_update_is_consistent_with_its_own_model(self):
+        rng, trials = random.Random(5), 2000
+        x_hat, landmark, offset = [1.0, 0.5, 0.4, 0.3, 0.0, 0.0], (4.0, 2.5), (0.09, 0.0)
+        p = [[0.0] * 6 for _ in range(6)]
+        for i, var in enumerate((0.05 ** 2, 0.05 ** 2, 0.02 ** 2, 0.01, 0.01, 1e-4)):
+            p[i][i] = var
+        p[0][2] = p[2][0] = 0.3 * 0.05 * 0.02                     # a little position-heading correlation
+        chol, sigma_r, sigma_b = cholesky(p), 0.04, 0.004
+        nis, nees3 = [], []
+        for _ in range(trials):
+            n = [rng.gauss(0, 1) for _ in range(6)]
+            truth = [x_hat[i] + sum(chol[i][j] * n[j] for j in range(6)) for i in range(6)]
+            r, b = landmarks.range_bearing(truth, landmark, offset)
+            z = (r + rng.gauss(0, sigma_r), b + rng.gauss(0, sigma_b))
+            ekf = PlanarEKF(PlanarParams(), x0=x_hat, p0=p)
+            result = landmarks.update_landmark(ekf, z, landmark, offset, sigma_r, sigma_b, probability=0.99999)
+            self.assertTrue(result.accepted)
+            nis.append(result.nis)
+            e = [ekf.x[0] - truth[0], ekf.x[1] - truth[1], wrap_angle(ekf.x[2] - truth[2])]
+            nees3.append(nees(e, [row[:3] for row in ekf.P[:3]]))
+        self.assertAlmostEqual(sum(nis) / trials, 2.0, delta=0.15)        # chi-square, 2 degrees of freedom
+        self.assertAlmostEqual(sum(nees3) / trials, 3.0, delta=0.2)       # the posterior is honest too
+
+    def test_gate_wrap_and_bad_input(self):
+        x, p0 = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [[0.0] * 6 for _ in range(6)]
+        for i in range(6):
+            p0[i][i] = 1e-4
+        behind = (-3.0, 0.001)                                     # straight behind: a bearing just under +pi
+        r, b = landmarks.range_bearing(x, behind)
+        self.assertGreater(b, math.pi - 0.001)
+        measured = wrap_angle(b + 0.002)                           # 2 mrad further: across the cut, near -pi
+        self.assertLess(measured, -math.pi + 0.002)
+        ekf = PlanarEKF(PlanarParams(), x0=x, p0=p0)
+        self.assertTrue(landmarks.update_landmark(ekf, (r, measured), behind).accepted)   # wrapped: a 2 mrad surprise
+        self.assertLess(abs(wrap_angle(ekf.x[2] - x[2])), 0.01)
+        ekf = PlanarEKF(PlanarParams(), x0=x, p0=p0)
+        result = landmarks.update_landmark(ekf, (r + 1.0, b), behind)                       # 1 m range outlier
+        self.assertEqual((result.accepted, result.reason), (False, "gated"))
+        self.assertEqual(ekf.x, x)
+        self.assertEqual(landmarks.update_landmark(ekf, (math.nan, b), behind).reason, "non_finite")
+        self.assertEqual(ekf.x, x)
+
+
 class FilterTracksTests(unittest.TestCase):
     """filter_tracks.py: the tracks and the uncertainty ellipse that the Isaac Sim window draws."""
 
@@ -468,6 +573,76 @@ class FilterTracksTests(unittest.TestCase):
         self.assertEqual(set(tracks["rms_m"]), {"ekf", "known_start", "dead_reckoning"})
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             filter_tracks.main(["--synthetic", "--fix-rate", "0"])
+
+
+class CameraFixTests(unittest.TestCase):
+    """Part B: camera fixes from the shipped Isaac recording (labs/data) and the rules that keep them honest."""
+    DATA = Path(__file__).resolve().parent / "data"
+
+    def paths(self):
+        return tuple(self.DATA / f"isaac_jetbot_run{suffix}"
+                     for suffix in (".csv", ".json", ".landmarks.csv", ".camera.json"))
+
+    def test_reader_leaves_out_boards_cut_by_the_image_edge(self):
+        _, _, marks, camera = self.paths()
+        kept, boards, offset = landmarks.read_visual(marks, camera)
+        every = landmarks.read_visual(marks, camera, keep_cut=True)[0]
+        self.assertEqual(len(every) - len(kept), sum(r["cut"] for r in every))
+        self.assertTrue(0 < len(every) - len(kept) < len(every) // 10)
+        self.assertFalse(any(r["cut"] for r in kept))
+        self.assertEqual(set(boards), set(range(6)))
+        self.assertAlmostEqual(offset[0], 0.0694, places=3)
+        with tempfile.TemporaryDirectory() as tmp:            # a CSV from before the column existed: all kept
+            old = Path(tmp) / "old.csv"
+            old.write_text("\n".join(",".join(line.split(",")[:-1]) for line in marks.read_text().splitlines()))
+            self.assertEqual(len(landmarks.read_visual(old, camera)[0]), len(every))
+
+    def test_accuracy_report_needs_no_opencv(self):
+        _, _, marks, camera = self.paths()
+        with contextlib.redirect_stdout(io.StringIO()):
+            lines = landmarks.main([str(marks), str(camera)])
+        self.assertTrue(lines[0].startswith("567 detections in 210 frames (2.70 per frame)"), lines[0])
+        self.assertEqual(lines[1], "bearing error: mean +0.07 mrad, RMS 0.24 mrad")
+        self.assertTrue(lines[3].startswith("13 more cut by the image edge, not used"), lines[3])
+
+    @unittest.skipUnless(importlib.util.find_spec("cv2") and importlib.util.find_spec("numpy"), "needs OpenCV")
+    def test_board_must_be_whole_in_the_picture(self):
+        import visual_fixes
+        def square(x, y, side):
+            return [(x, y), (x + side, y), (x + side, y + side), (x, y + side)]
+        size, marker, board = (1280, 720), 0.4 * 2 / 3, 0.4          # white border: a quarter of the marker
+        inside = lambda corners: visual_fixes.board_in_picture(corners, size, marker, board)   # noqa: E731
+        self.assertTrue(inside(square(100, 100, 64)))
+        self.assertTrue(inside(square(17, 17, 64)))                  # 17 px from the edge, the border needs 16
+        self.assertFalse(inside(square(15, 100, 64)))
+        self.assertFalse(inside(square(1279 - 64 - 15, 100, 64)))
+        self.assertFalse(inside(square(100, 719 - 64 - 15, 64)))
+        self.assertTrue(inside(square(15, 100, 40)))                 # a smaller marker needs only 10 px
+
+    def test_camera_fixes_need_the_exact_q_and_the_edge_rule(self):
+        csv_path, manifest, marks, camera = self.paths()
+        log, band = read_log(csv_path, manifest), averaged_band(3, 3)
+        first = visual_consistency.summary(visual_consistency.camera_nees(
+            log, landmarks.read_visual(marks, camera, keep_cut=True), (1, 2, 3), False, 0.0005))
+        final = visual_consistency.summary(visual_consistency.camera_nees(
+            log, landmarks.read_visual(marks, camera), (1, 2, 3), True, landmarks.SIGMA_BEARING))
+        self.assertGreater(first["max"], 2 * band[1])                 # as first built: far too confident
+        self.assertLess(final["max"], band[1])                        # never overconfident
+        self.assertLess(final["rms_m"], 0.01)
+
+    def test_filter_tracks_with_camera_fixes(self):
+        csv_path, manifest, marks, camera = self.paths()
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            tracks = filter_tracks.main([str(csv_path), str(manifest), "--landmarks", str(marks),
+                                         "--camera", str(camera)])
+        self.assertIn("exact process noise", out.getvalue())
+        self.assertEqual(len(tracks["rays"]), len(landmarks.read_visual(marks, camera)[0]))
+        self.assertTrue(all(ok for *_, ok in tracks["rays"]))
+        self.assertEqual(tracks["fixes"], [])
+        self.assertTrue(tracks["settings"]["visual"] and tracks["settings"]["exact_q"])
+        self.assertLess(tracks["rms_m"]["ekf"], min(0.01, tracks["rms_m"]["dead_reckoning"]))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            filter_tracks.main([str(csv_path), str(manifest), "--landmarks", str(marks)])
 
 
 if __name__ == "__main__":

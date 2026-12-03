@@ -44,6 +44,7 @@ class PlanarParams:
     sigma_wheel_w: float = 0.0146  # rad/s per wheel-odometry sample
     sigma_fix: float = 0.10        # m per position fix
     gate_probability: float = 0.999
+    exact_q: bool = False          # True: process_noise's exact discretization (Part B) instead of first-order
 
     @property
     def gyro_sigma(self) -> float:
@@ -78,10 +79,35 @@ def jacobian(x: list[float], dt: float) -> Matrix:
     return f
 
 
-def process_noise(p: PlanarParams, dt: float) -> Matrix:
-    """First-order discretization: Q = diag(0, 0, 0, σ_a² dt, σ_α² dt, σ_bw² dt)."""
+def process_noise(p: PlanarParams, dt: float, x: list[float] | None = None) -> Matrix:
+    """Process noise for one step of length dt.
+
+    Default (Lecture 05): the first-order discretization Q = diag(0, 0, 0, σ_a² dt, σ_α² dt, σ_bw² dt). The noise
+    reaches position and heading only through F, one step later.
+
+    p.exact_q: the exact discretization of the model linearized at the prior state x, Van Loan's integral
+    Q = ∫ Φ(τ) G Qc Gᵀ Φ(τ)ᵀ dτ over the step, in closed form. A speed kick at time τ before the end of the step
+    has moved the position by u τ (u the heading direction) by then; a yaw-rate kick has turned the heading by τ and
+    moved the position sideways by v n τ²/2 (n the left normal). The heading-rate covariance σ_α² dt²/2 is what lets
+    a gyro reading that reveals a rate change also correct the heading by half a step of it: the trapezoid rule.
+    """
     q = [[0.0] * N for _ in range(N)]
-    q[3][3], q[4][4], q[5][5] = p.sigma_a ** 2 * dt, p.sigma_alpha ** 2 * dt, p.sigma_bw ** 2 * dt
+    qa, qw, qb = p.sigma_a ** 2, p.sigma_alpha ** 2, p.sigma_bw ** 2
+    q[3][3], q[4][4], q[5][5] = qa * dt, qw * dt, qb * dt
+    if not p.exact_q:
+        return q
+    if x is None:
+        raise ValueError("the exact process noise needs the state it is linearized at")
+    th, v = x[2], x[3]
+    u, n = (math.cos(th), math.sin(th)), (-math.sin(th), math.cos(th))
+    for i in range(2):
+        for j in range(2):
+            q[i][j] = qa * dt ** 3 / 3 * u[i] * u[j] + qw * v * v * dt ** 5 / 20 * n[i] * n[j]
+        q[i][3] = q[3][i] = qa * dt ** 2 / 2 * u[i]
+        q[i][2] = q[2][i] = qw * v * dt ** 4 / 8 * n[i]
+        q[i][4] = q[4][i] = qw * v * dt ** 3 / 6 * n[i]
+    q[2][2] = qw * dt ** 3 / 3
+    q[2][4] = q[4][2] = qw * dt ** 2 / 2
     return q
 
 
@@ -101,9 +127,10 @@ class PlanarEKF:
     def predict(self, dt: float) -> None:
         if not (math.isfinite(dt) and dt > 0):
             raise ValueError(f"invalid dt {dt!r}")
-        f = jacobian(self.x, dt)          # Jacobian at the prior state
+        f = jacobian(self.x, dt)          # Jacobian and process noise at the prior state
+        q = process_noise(self.params, dt, self.x)
         self.x = process(self.x, dt)
-        self.P = symmetrize(add(matmul(matmul(f, self.P), transpose(f)), process_noise(self.params, dt)))
+        self.P = symmetrize(add(matmul(matmul(f, self.P), transpose(f)), q))
 
     def _update(self, z: list[float], h: Matrix, r: Matrix, gate_value: float) -> UpdateResult:
         if not all_finite(z):
@@ -233,8 +260,11 @@ def simulate_model(params: PlanarParams, steps: int, dt: float, rng: random.Rand
     """Simulate the filter's own discrete model (for strict NEES checks).
 
     Yields (truth, measurements) per step where measurements is a list of
-    (kind, values). Truth is drawn from x0 + N(0, P0) and driven by the same Q.
+    (kind, values). Truth is drawn from x0 + N(0, P0) and driven by the same Q
+    (the first-order one: its diagonal is sampled, so exact_q is refused).
     """
+    if params.exact_q:
+        raise ValueError("simulate_model samples the diagonal first-order Q; use exact_q=False")
     p0 = p0 or default_p0()
     mean = list(x0) if x0 is not None else [0.0] * N   # give the filter the same mean
     x = [mean[i] + rng.gauss(0.0, math.sqrt(p0[i][i])) for i in range(N)]

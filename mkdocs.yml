@@ -1019,6 +1019,9 @@ nav:
         - "05: Is the Filter Honest?": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filter Inside Isaac Sim/Lesson-05.md
         - "06: Which Way Is Down?": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filter Inside Isaac Sim/Lesson-06.md
         - "07: Experiments and Capstone": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filter Inside Isaac Sim/Lesson-07.md
+        - "08: The Camera as a Sensor": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filter Inside Isaac Sim/Lesson-08.md
+        - "09: Camera Fixes in the EKF": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filter Inside Isaac Sim/Lesson-09.md
+        - "10: Precise Is Not Honest": Phase 5 - Advanced Topics and Specialization/Track D - Robotics/Kalman Filter Inside Isaac Sim/Lesson-10.md
       - "Special Course: VLA Optimization & Action-Parity Harness":
         - Overview: Phase 5 - Advanced Topics and Specialization/Track D - Robotics/VLA Optimization and Action-Parity Harness/README.md
         - CPU Action-Parity Lab: Phase 5 - Advanced Topics and Specialization/Track D - Robotics/VLA Optimization and Action-Parity Harness/CPU-Action-Parity-Lab.md

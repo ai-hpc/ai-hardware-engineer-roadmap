@@ -22,7 +22,7 @@ $$
 
 and all other entries zero. `test_jacobian_matches_finite_differences` checks every entry against central differences to six decimal places. Write that test first for any EKF you build: a sign error in one Jacobian entry produces a filter that "mostly works".
 
-Process noise uses the first-order discretization \( Q = \operatorname{diag}(0, 0, 0, \sigma_a^2\Delta t, \sigma_\alpha^2\Delta t, \sigma_{bw}^2\Delta t) \). Uncertainty reaches position and heading only through \( F \), one step later. For small steps relative to the dynamics that is adequate. The exact discretization (Van Loan's method) is an exercise.
+Process noise uses the first-order discretization \( Q = \operatorname{diag}(0, 0, 0, \sigma_a^2\Delta t, \sigma_\alpha^2\Delta t, \sigma_{bw}^2\Delta t) \). Uncertainty reaches position and heading only through \( F \), one step later. For small steps relative to the dynamics that is adequate. The exact discretization (Van Loan's method) is an exercise; `PlanarParams(exact_q=True)` is a worked solution, and the hands-on course's [Lesson 10](../Kalman%20Filter%20Inside%20Isaac%20Sim/Lesson-10.md) shows the case where it matters: fixes precise enough to see the first-order version's half-step heading lag.
 
 ## 2. Measurements are all linear
 
