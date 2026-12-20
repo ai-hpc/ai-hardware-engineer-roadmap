@@ -67,5 +67,6 @@ is stronger than a moving model name but weaker than executing a model correctly
 Answer: identities are stable, while parser semantics, actual tensor data, runtime
 compatibility and numerical behavior remain separate contracts.
 
-Local CPU results and limitations are recorded in [validation.json](labs/validation.json)
-and the [CPU lab](CPU-Quantization-Lab.md).
+Local CPU results and limitations of the 2026-10-18 review are recorded in
+[validation.json](labs/validation.json) and the [CPU lab](CPU-Quantization-Lab.md). That record
+predates the measured [Qwen3-8B case study](Case-Study-Qwen3-8B-RTX5090.md) and its tests.

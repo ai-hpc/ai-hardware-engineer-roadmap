@@ -98,6 +98,11 @@ limitations: []
 Unknown values stay unknown. A fabricated example row with realistic-looking
 clocks, KL and throughput must never be presented as a completed run.
 
+The [Qwen3-8B case study](Case-Study-Qwen3-8B-RTX5090.md) fills this template for
+one measured file, leaving unknown fields null. It also recovers per-chunk KL from
+llama.cpp's running means, so comparisons resample chunks rather than correlated
+tokens, and audits a published claim against measured floors.
+
 ## Practice and completion
 
 Use the CPU lab's frozen held-out and sensor-shift results to compare quantizers.

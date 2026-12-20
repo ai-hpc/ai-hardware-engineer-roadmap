@@ -16,7 +16,10 @@ to it. Either approach can require substantial compute and can damage capabiliti
 There is no universal one-hour PTQ or hundred-GPU-hour QAT cost for a 27B model.
 
 Start with a supported PTQ baseline, measure the remaining gap, then justify more
-expensive adaptation. QAT may help low bits, activation quantization or difficult
+expensive adaptation. The [Qwen3-8B case study](Case-Study-Qwen3-8B-RTX5090.md)
+does this on one model: RTN without calibration, AWQ and GPTQ on shared calibration
+windows, then a same-parent distillation that beat them at int2 and int3 for far more
+GPU time. QAT may help low bits, activation quantization or difficult
 tasks, but hardware compatibility and independent evaluation are still necessary.
 
 ## 2. Split the data before calibrating

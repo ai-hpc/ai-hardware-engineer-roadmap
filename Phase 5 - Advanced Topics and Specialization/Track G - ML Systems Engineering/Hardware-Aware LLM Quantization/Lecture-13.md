@@ -17,6 +17,8 @@ PyTorch. It does not execute NVIDIA FP4 instructions or measure LLM accuracy.
 The optional GPU route uses a licensed checkpoint and a pinned engine with an
 explicitly supported quantization path. Reproduce a baseline before optimization;
 community model-card performance is an attributed reference, not your baseline.
+For the measurement side of that route, see the [Qwen3-8B case study](Case-Study-Qwen3-8B-RTX5090.md):
+one reference, one scorer, pinned files, and a reproduction exercise with a stopping rule.
 
 ## 2. The five-stage artifact
 

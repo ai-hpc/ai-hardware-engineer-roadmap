@@ -72,6 +72,10 @@ The five lectures walk the master identity from its raw material to its payoff:
 
 </div>
 
+Lecture 05's `--kl-divergence` grading is applied to about twenty quantizers in the
+[measured Qwen3-8B case study](../Hardware-Aware%20LLM%20Quantization/Case-Study-Qwen3-8B-RTX5090.md),
+with scoring-path floors and chunk-level uncertainty.
+
 ---
 
 ## Course Outcomes

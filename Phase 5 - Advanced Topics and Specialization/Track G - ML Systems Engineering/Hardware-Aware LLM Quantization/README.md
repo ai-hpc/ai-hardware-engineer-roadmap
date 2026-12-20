@@ -37,10 +37,16 @@ drafter is a separate model. The model-card measurements are **publisher-reporte
 not reproduced by this course. Metadata checks and the small PyTorch lab were
 executed locally; no 27B weights or GPU kernels were executed for this review.
 
+A second, **measured** case comes from the course author's own run:
+[Qwen3-8B on one RTX 5090](Case-Study-Qwen3-8B-RTX5090.md). About twenty methods (llama.cpp formats, MACaQ,
+GSQ, GPTQ, AWQ, OmniQuant, AQLM, RCO, BiLLM, W4A4 and W8A8 schemes, and same-parent distillation) are scored by
+one KL-divergence protocol, with file bytes, prefill and decode speed, chunk-level intervals, pins and a claim
+audit. Its tests check that the page still matches the run record.
+
 Task quality, reference fidelity and draft efficiency have separate metrics.
 Acceptance cannot replace labeled task tests, and a byte ledger cannot replace
 hardware traffic measurements. Every numerical worked example states which values
-are analytical, synthetic or source-reported.
+are analytical, synthetic, source-reported or measured.
 
 ## Course map
 
@@ -59,6 +65,7 @@ are analytical, synthetic or source-reported.
 | [11 — Precision allocation](Lecture-11.md) | constrained search and nonadditive errors | exact small search and greedy counterexample |
 | [12 — Measurement](Lecture-12.md) | paired runs, uncertainty and provenance | reproducible experiment record |
 | [13 — Capstone](Lecture-13.md) | assemble and challenge the policy | reusable evaluator and report |
+| [Measured case study](Case-Study-Qwen3-8B-RTX5090.md) | twenty quantizers on Qwen3-8B, one scorer, bytes against decode speed | a speed model, a paired interval and a claim audit |
 
 ## Read the storage before selecting the kernel
 

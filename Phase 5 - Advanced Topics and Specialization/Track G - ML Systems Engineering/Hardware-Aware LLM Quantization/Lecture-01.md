@@ -116,3 +116,8 @@ can reward a broken decoder that emits premature EOS or skips work.
 Submit one annotated roofline estimate, list its assumptions, and compare to a
 measurement or mark the device measurement unexecuted. Explain a discrepancy
 instead of forcing an arbitrary efficiency factor to make the numbers agree.
+
+For a measured example, the [Qwen3-8B case study](Case-Study-Qwen3-8B-RTX5090.md) fits a bytes model on
+two llama.cpp files of one RTX 5090 and tests it on twelve others. A single rate
+fitted on F16 over-predicts every low-bit file. Adding a fixed per-token term fits
+every file within a few percent; without a trace, it stays labelled as a model.
