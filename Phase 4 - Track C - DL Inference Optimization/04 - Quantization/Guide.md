@@ -72,6 +72,7 @@ Record `(runtime release, device, operator, weight format, activation format, ac
 
 * **Precision** — FP16/BF16 on GPUs; INT4/INT8 on CPUs and accelerators.
 * **LLM-focused** — SmoothQuant, GPTQ, AWQ for LLM inference (concepts and where they hook into the stack).
+* **Measured on a real model** — the [Qwen3-8B case study](../../Phase%205%20-%20Advanced%20Topics%20and%20Specialization/Track%20G%20-%20ML%20Systems%20Engineering/Hardware-Aware%20LLM%20Quantization/Case-Study-Qwen3-8B-RTX5090.md) compares RTN, AWQ and GPTQ quality at 2–4 bits on one RTX 5090, and shows llama.cpp formats' quality, file bytes and decode speed side by side.
 
 ---
 

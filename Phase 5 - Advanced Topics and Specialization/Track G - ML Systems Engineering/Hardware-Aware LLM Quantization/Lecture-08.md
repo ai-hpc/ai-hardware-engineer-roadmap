@@ -55,6 +55,11 @@ label and redistribute probability among unobserved tokens: PPL matches, KL need
 not. Conversely, near a tie, arbitrarily small KL can change top-1. There is no
 universal “0.01 nats guarantees 99% agreement” threshold.
 
+The [Qwen3-8B case study](Case-Study-Qwen3-8B-RTX5090.md) shows both effects in
+measured files. A distilled int3 model has the best perplexity of its size class but
+not the lowest KL. Between two Q3_K_M files, one wikitext chunk carries the entire
+mean KL difference, so look at slices and tails before ranking.
+
 ## 3. What acceptance actually measures
 
 For a **fixed prefix**, target distribution `p`, drafter distribution `q`, and a

@@ -28,10 +28,12 @@ From the repository root:
 python3 -m unittest discover -s "Phase 5 - Advanced Topics and Specialization/Track G - ML Systems Engineering/Hardware-Aware LLM Quantization/labs" -p 'test_*.py' -v
 ```
 
-Eight tests cover row-padding/scale storage, the pinned hybrid configuration,
+Twenty tests run. Eight cover row-padding/scale storage, the pinned hybrid configuration,
 exact speculative correction, a biased correction shortcut, acceptance versus
-quality, conditional prefix survival and a greedy-knapsack failure. The model
-metadata inventory is bundled, so these tests work offline without PyTorch.
+quality, conditional prefix survival and a greedy-knapsack failure. The other twelve
+check the measured record behind the [Qwen3-8B case study](Case-Study-Qwen3-8B-RTX5090.md),
+and that every table and quoted number on that page still matches it. The model metadata inventory and the run record are
+bundled, so these tests work offline without PyTorch.
 
 ## 3. Use the pinned CPU environment
 
